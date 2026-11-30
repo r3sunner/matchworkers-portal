@@ -62,6 +62,9 @@
     "previousReferenceNo": {
       "type": "string"
     },
+    "recruitlyPipelineIds": {
+      "type": "json"
+    },
     "recruitlyJobId": {
       "type": "string",
       "unique": true

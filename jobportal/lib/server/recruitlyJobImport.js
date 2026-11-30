@@ -46,7 +46,7 @@ export async function loadClient(clientDocumentId) {
     }
 }
 
-const JOB_FIELDS = ["documentId", "title", "referenceNo", "previousReferenceNo", "recruitlyJobId", "jobTypeList", "statusList"];
+const JOB_FIELDS = ["documentId", "title", "referenceNo", "previousReferenceNo", "recruitlyJobId", "recruitlyPipelineIds", "jobTypeList", "statusList"];
 
 async function findJobs(filters) {
     const json = await strapiRequest("/jobs", {
@@ -395,11 +395,39 @@ export function mergePipeline(existingItems, upserts, removeDocumentIds) {
 }
 
 export async function savePipeline(jobDocumentId, items) {
+    await saveJobFields(jobDocumentId, { assignCandidatesToJob: items });
+}
+
+export async function saveJobFields(jobDocumentId, data) {
     await strapiRequest(`/jobs/${encodeURIComponent(jobDocumentId)}`, {
         method: "PUT",
         query: { status: "published" },
-        body: { data: { assignCandidatesToJob: items } },
+        body: { data },
     });
+}
+
+// Candidates deleted from the Recruitly job (agreed 27 Nov 2026): the portal job
+// remembers which Recruitly candidates were on its Recruitly job at the last import
+// (job field recruitlyPipelineIds). Anyone in that list who is no longer on the
+// Recruitly job at all is taken off the portal job, like a rejection. Candidates
+// added by hand, not linked to Recruitly, or never on this Recruitly job are never
+// in the list, so they are never taken off. Nothing is taken off when the pipeline
+// did not load completely or came back empty.
+export function pipelineCandidateIds(entries) {
+    return [...new Set((entries || []).map((e) => String(e?.candidateId || "").trim()).filter(Boolean))].sort();
+}
+
+export function goneFromPipeline(previousIds, entries, complete) {
+    if (!complete) return [];
+    const current = new Set(pipelineCandidateIds(entries));
+    if (current.size === 0) return [];
+    return [...new Set((Array.isArray(previousIds) ? previousIds : []).map(String).filter(Boolean))].filter((id) => !current.has(id));
+}
+
+export function sameIds(a, b) {
+    const x = pipelineCandidateIds((a || []).map((candidateId) => ({ candidateId })));
+    const y = pipelineCandidateIds((b || []).map((candidateId) => ({ candidateId })));
+    return x.length === y.length && x.every((v, i) => v === y[i]);
 }
 
 // Portal candidate documentIds for these Recruitly IDs (for removals).

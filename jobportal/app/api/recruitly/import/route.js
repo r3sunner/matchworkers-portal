@@ -44,7 +44,10 @@ import {
     findOrCreatePortalJob,
     loadClient,
     mergePipeline,
-    savePipeline,
+    saveJobFields,
+    goneFromPipeline,
+    pipelineCandidateIds,
+    sameIds,
 } from "@/lib/server/recruitlyJobImport";
 
 export const runtime = "nodejs";
@@ -352,7 +355,7 @@ export async function POST(req) {
         }));
 
         // Re-check every candidate against the live pipeline and stage mapping.
-        const { entries } = await jobPipelineForImport(jobId, { counter, fresh: freshPipeline });
+        const { entries, complete } = await jobPipelineForImport(jobId, { counter, fresh: freshPipeline });
         const active = entries.filter((e) => e?.rejected !== true);
         const placementList = await placementsForJob(active, jobId, { counter });
         const stageLookup = await loadStageLookup({ counter });
@@ -467,6 +470,10 @@ export async function POST(req) {
             const m = mapPipelineEntry(e, { placementStatus, stageLookup });
             if (m.action === ACTION.REMOVE) removeReasons.set(String(e.candidateId), m.reason || "Removed in Recruitly");
         }
+        const previousPipelineIds = Array.isArray(portalJob.recruitlyPipelineIds) ? portalJob.recruitlyPipelineIds : [];
+        for (const id of goneFromPipeline(previousPipelineIds, entries, complete)) {
+            if (!removeReasons.has(id)) removeReasons.set(id, "No longer on the Recruitly job");
+        }
         const upsertDocIds = new Set(upserts.map((u) => u.candidateDocumentId));
         const docIdByRecruitly = await documentIdsForRecruitlyIds([...removeReasons.keys()]);
         const removeDocIds = new Set();
@@ -478,8 +485,14 @@ export async function POST(req) {
         }
 
         pipelineChange = mergePipeline(portalJob.assignCandidatesToJob || [], upserts, removeDocIds);
-        if (pipelineChange.added.length || pipelineChange.changed.length || pipelineChange.removed.length) {
-            await savePipeline(portalJob.documentId, pipelineChange.items);
+        const pipelineChanged = pipelineChange.added.length || pipelineChange.changed.length || pipelineChange.removed.length;
+        const nextPipelineIds = complete ? pipelineCandidateIds(entries) : null;
+        const idsChanged = nextPipelineIds !== null && nextPipelineIds.length > 0 && !sameIds(nextPipelineIds, previousPipelineIds);
+        if (pipelineChanged || idsChanged) {
+            await saveJobFields(portalJob.documentId, {
+                ...(pipelineChanged ? { assignCandidatesToJob: pipelineChange.items } : {}),
+                ...(idsChanged ? { recruitlyPipelineIds: nextPipelineIds } : {}),
+            });
         }
 
         const jobRef = portalJob.referenceNo || recruitlyJob.reference || "the job";

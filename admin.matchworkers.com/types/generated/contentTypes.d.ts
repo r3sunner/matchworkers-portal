@@ -797,6 +797,7 @@ export interface ApiJobJob extends Struct.CollectionTypeSchema {
     previousReferenceNo: Schema.Attribute.String;
     publishedAt: Schema.Attribute.DateTime;
     recruitlyJobId: Schema.Attribute.String & Schema.Attribute.Unique;
+    recruitlyPipelineIds: Schema.Attribute.JSON;
     referenceNo: Schema.Attribute.String;
     shortDescription: Schema.Attribute.Text;
     showToCandidateList: Schema.Attribute.String;
