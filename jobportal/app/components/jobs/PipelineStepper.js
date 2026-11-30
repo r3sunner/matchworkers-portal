@@ -13,25 +13,27 @@ const STEPS = [
     { label: "Placed", value: "Placed" },
 ];
 
-const EDGE = 50 / STEPS.length; // % from each side to the centre of the outer steps
-
-function stepIndex(status) {
+// Clients don't see Shortlisted (Matchworkers, 27 Nov 2026): for them a
+// shortlisted candidate shows as Suggested.
+function stepValue(status, hideShortlisted) {
     const s = String(status || "").toLowerCase();
 
-    if (s.includes("suggest")) return 0;
-    if (s.includes("shortlist")) return 1;
+    if (s.includes("suggest")) return "Suggested Candidate";
+    if (s.includes("shortlist")) return hideShortlisted ? "Suggested Candidate" : "Shortlisted Candidate";
     // "interviewed" must be checked before "interview".
-    if (s === "interviewed") return 3;
-    if (s.includes("interview")) return 2;
-    if (s.includes("hired") || s.includes("offered")) return 4;
-    if (s.includes("immigration")) return 5;
-    if (s.includes("placed")) return 6;
+    if (s === "interviewed") return "Interviewed";
+    if (s.includes("interview")) return "Requested Interview";
+    if (s.includes("hired") || s.includes("offered")) return "Hired Candidate";
+    if (s.includes("immigration")) return "Immigration";
+    if (s.includes("placed")) return "Placed";
 
-    return 0;
+    return "Suggested Candidate";
 }
 
-export default function PipelineStepper({ status, candidate }) {
-    const activeIndex = stepIndex(status);
+export default function PipelineStepper({ status, candidate, hideShortlisted = false }) {
+    const steps = hideShortlisted ? STEPS.filter((step) => step.value !== "Shortlisted Candidate") : STEPS;
+    const EDGE = 50 / steps.length; // % from each side to the centre of the outer steps
+    const activeIndex = Math.max(0, steps.findIndex((step) => step.value === stepValue(status, hideShortlisted)));
 
     return (
         <div className="rounded-2xl border border-gray-200 bg-white p-4 pb-0 ">
@@ -42,7 +44,7 @@ export default function PipelineStepper({ status, candidate }) {
                 <div className="text-xs text-gray-500">
                     Current status:{" "}
                     <b>
-                        {String(status || "").toLowerCase().includes("shortlist")
+                        {hideShortlisted && String(status || "").toLowerCase().includes("shortlist")
                             ? "Suggested Candidate"
                             : status || "—"}
                     </b>
@@ -61,15 +63,15 @@ export default function PipelineStepper({ status, candidate }) {
                         className="absolute top-[70px] h-1 rounded-full bg-red-600 transition-all duration-500"
                         style={{
                             left: `${EDGE}%`,
-                            width: `calc(${100 - 2 * EDGE}% * ${activeIndex / (STEPS.length - 1)})`,
+                            width: `calc(${100 - 2 * EDGE}% * ${activeIndex / (steps.length - 1)})`,
                         }}
                     />
 
                     <div
                         className="relative z-10 grid gap-0"
-                        style={{ gridTemplateColumns: `repeat(${STEPS.length}, minmax(0, 1fr))` }}
+                        style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
                     >
-                        {STEPS.map((step, index) => {
+                        {steps.map((step, index) => {
                             const isDone = index < activeIndex;
                             const isActive = index === activeIndex;
 

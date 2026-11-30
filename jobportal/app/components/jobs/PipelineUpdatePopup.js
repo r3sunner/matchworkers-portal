@@ -371,7 +371,7 @@ function PipelineUpdatePopupContent({
 
                 <div className="grid h-[calc(94vh-57px)] grid-cols-1 overflow-hidden lg:grid-cols-[1fr_620px]">
                     <div className="space-y-4 overflow-y-auto p-4">
-                        <PipelineStepper status={status} candidate={candidate} />
+                        <PipelineStepper status={status} candidate={candidate} hideShortlisted={isClient} />
 
                         <div className="rounded-xl border border-gray-200 p-4">
                             <div className="flex items-center gap-3">

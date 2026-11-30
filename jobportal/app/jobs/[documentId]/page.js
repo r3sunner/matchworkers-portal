@@ -453,7 +453,7 @@ function DropZoneSection({ id, children }) {
     );
 }
 
-function DraggableCandidateCard({ candidate, sectionKey, children }) {
+function DraggableCandidateCard({ candidate, sectionKey, canDrag = true, children }) {
     const {
         attributes,
         listeners,
@@ -462,6 +462,7 @@ function DraggableCandidateCard({ candidate, sectionKey, children }) {
         isDragging,
     } = useDraggable({
         id: candidate?.documentId,
+        disabled: !canDrag,
         data: {
             candidate,
             fromSection: sectionKey,
@@ -479,15 +480,17 @@ function DraggableCandidateCard({ candidate, sectionKey, children }) {
             className={isDragging ? "opacity-40" : ""}
         >
             <div className="relative">
-                <button
-                    type="button"
-                    {...listeners}
-                    {...attributes}
-                    title="Drag candidate"
-                    className="absolute left-2 top-2 z-10 inline-flex h-7 w-7 cursor-grab items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-sm hover:border-red-200 hover:bg-red-50 hover:text-red-700 active:cursor-grabbing"
-                >
-                    <MdDragIndicator className="h-4 w-4" />
-                </button>
+                {canDrag ? (
+                    <button
+                        type="button"
+                        {...listeners}
+                        {...attributes}
+                        title="Drag candidate"
+                        className="absolute left-2 top-2 z-10 inline-flex h-7 w-7 cursor-grab items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-sm hover:border-red-200 hover:bg-red-50 hover:text-red-700 active:cursor-grabbing"
+                    >
+                        <MdDragIndicator className="h-4 w-4" />
+                    </button>
+                ) : null}
 
                 {children}
             </div>
@@ -779,6 +782,13 @@ export default function JobCandidatesPage() {
 
     const isStaff = roleName === "staff" || roleName === "staffs";
     const isClient = roleName === "client" || roleName === "clients";
+    // Recruitly is the master: the next import would undo a client's change.
+    // Clients don't see Shortlisted, can't drag candidates between stages or remove
+    // them (× / Clear all), and keep only Request Interview and Offer Candidate
+    // (Matchworkers, 27 Nov 2026). Back when portal actions update Recruitly.
+    const showShortlisted = !isClient;
+    const canDragCandidates = !isClient;
+    const canRemoveCandidates = !isClient;
     const isAuthLoading = Boolean(authLoading ?? loadingAuth);
 
     const sensors = useSensors(
@@ -887,6 +897,8 @@ export default function JobCandidatesPage() {
 
         if (!activeCandidate || !toSection) return;
         if (String(fromSection) === String(toSection)) return;
+
+        if (!canDragCandidates) return;
 
         const action = getDropActionBySection(toSection);
         if (!action) return;
@@ -1077,6 +1089,8 @@ export default function JobCandidatesPage() {
 
         const toLabel = normalizeProcessLabel(toKeyOrLabel);
         const toKey = processKeyFromLabel(toLabel);
+
+        if (isClient && toKey !== "interview" && toKey !== "hired") return;
 
         if (candidate?.currentProcess === toKey) return;
 
@@ -1309,10 +1323,12 @@ export default function JobCandidatesPage() {
                 key={c.documentId || c.id}
                 className={`group relative rounded-xl border p-3 pl-9 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${cardClass}`}
             >
-                <RemoveButton
-                    onClick={() => openRemoveConfirmModal(c)}
-                    title="Remove candidate from job"
-                />
+                {canRemoveCandidates ? (
+                    <RemoveButton
+                        onClick={() => openRemoveConfirmModal(c)}
+                        title="Remove candidate from job"
+                    />
+                ) : null}
 
                 <div className="flex items-center gap-3 pr-8">
                     <CandidateAvatar
@@ -1434,13 +1450,15 @@ export default function JobCandidatesPage() {
                                 Suggested ({suggestedCandidates.length})
                             </button>
 
-                            <button
-                                type="button"
-                                onClick={scrollToShortlisted}
-                                className="rounded-full border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 transition hover:border-red-600 hover:bg-red-600 hover:text-white"
-                            >
-                                Shortlisted ({shortlistedCandidates.length})
-                            </button>
+                            {showShortlisted ? (
+                                <button
+                                    type="button"
+                                    onClick={scrollToShortlisted}
+                                    className="rounded-full border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 transition hover:border-red-600 hover:bg-red-600 hover:text-white"
+                                >
+                                    Shortlisted ({shortlistedCandidates.length})
+                                </button>
+                            ) : null}
 
                             <button
                                 type="button"
@@ -1586,7 +1604,7 @@ export default function JobCandidatesPage() {
                     <DropZoneSection id="suggested">
                         <section ref={suggestedRef} className="scroll-mt-24 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
                             <SectionHeader title="Suggested Candidates" count={suggestedCandidates.length}>
-                                {suggestedCandidates.length > 0 ? (
+                                {canRemoveCandidates && suggestedCandidates.length > 0 ? (
                                     <button
                                         onClick={handleClearSuggested}
                                         disabled={clearingSuggested}
@@ -1598,11 +1616,12 @@ export default function JobCandidatesPage() {
                             </SectionHeader>
 
                             {suggestedCandidates.length === 0 ? (
-                                <EmptySection text="No suggested candidates. Drop candidates here to mark as Suggested." />
+                                <EmptySection text={canDragCandidates ? "No suggested candidates. Drop candidates here to mark as Suggested." : "No suggested candidates."} />
                             ) : (
                                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                                     {suggestedCandidates.map((c) => (
                                         <DraggableCandidateCard
+                                            canDrag={canDragCandidates}
                                             key={c.documentId || c.id}
                                             candidate={c}
                                             sectionKey="suggested"
@@ -1617,38 +1636,42 @@ export default function JobCandidatesPage() {
 
 
                     {/** hide  shortlisted Icon */}
-                    <DropZoneSection id="shortlisted" >
-                        <section ref={shortlistedRef} className="scroll-mt-24 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-                            <SectionHeader title="Shortlisted Candidates" count={shortlistedCandidates.length} />
+                    {showShortlisted ? (
+                        <DropZoneSection id="shortlisted" >
+                            <section ref={shortlistedRef} className="scroll-mt-24 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+                                <SectionHeader title="Shortlisted Candidates" count={shortlistedCandidates.length} />
 
-                            {shortlistedCandidates.length === 0 ? (
-                                <EmptySection text="No shortlisted candidates. Drop candidates here to shortlist." />
-                            ) : (
-                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-                                    {shortlistedCandidates.map((c) => (
-                                        <DraggableCandidateCard
-                                            key={c.documentId || c.id}
-                                            candidate={c}
-                                            sectionKey="shortlisted"
-                                        >
-                                            {renderCandidateCard(c, "shortlisted")}
-                                        </DraggableCandidateCard>
-                                    ))}
-                                </div>
-                            )}
-                        </section>
-                    </DropZoneSection>
+                                {shortlistedCandidates.length === 0 ? (
+                                    <EmptySection text="No shortlisted candidates. Drop candidates here to shortlist." />
+                                ) : (
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                                        {shortlistedCandidates.map((c) => (
+                                            <DraggableCandidateCard
+                                                canDrag={canDragCandidates}
+                                                key={c.documentId || c.id}
+                                                candidate={c}
+                                                sectionKey="shortlisted"
+                                            >
+                                                {renderCandidateCard(c, "shortlisted")}
+                                            </DraggableCandidateCard>
+                                        ))}
+                                    </div>
+                                )}
+                            </section>
+                        </DropZoneSection>
+                    ) : null}
 
                     <DropZoneSection id="interview">
                         <section ref={requestedRef} className="scroll-mt-24 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
                             <SectionHeader title="Requested Interviews" count={requestedInterviewCandidates.length} />
 
                             {requestedInterviewCandidates.length === 0 ? (
-                                <EmptySection text="No interview requests yet. Drop candidates here to request interview." />
+                                <EmptySection text={canDragCandidates ? "No interview requests yet. Drop candidates here to request interview." : "No interview requests yet."} />
                             ) : (
                                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                                     {requestedInterviewCandidates.map((c) => (
                                         <DraggableCandidateCard
+                                            canDrag={canDragCandidates}
                                             key={c.documentId || c.id}
                                             candidate={c}
                                             sectionKey="interview"
@@ -1671,6 +1694,7 @@ export default function JobCandidatesPage() {
                                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                                     {interviewedCandidates.map((c) => (
                                         <DraggableCandidateCard
+                                            canDrag={canDragCandidates}
                                             key={c.documentId || c.id}
                                             candidate={c}
                                             sectionKey="interviewed"
@@ -1688,11 +1712,12 @@ export default function JobCandidatesPage() {
                             <SectionHeader title="Offered  / Immigration / Placed Candidates" count={hiredCandidates.length} />
 
                             {hiredCandidates.length === 0 ? (
-                                <EmptySection text="No hired, immigration, or placed candidates yet. Drop candidates here to hire." />
+                                <EmptySection text={canDragCandidates ? "No hired, immigration, or placed candidates yet. Drop candidates here to hire." : "No hired, immigration, or placed candidates yet."} />
                             ) : (
                                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                                     {hiredCandidates.map((c) => (
                                         <DraggableCandidateCard
+                                            canDrag={canDragCandidates}
                                             key={c.documentId || c.id}
                                             candidate={c}
                                             sectionKey="hired"

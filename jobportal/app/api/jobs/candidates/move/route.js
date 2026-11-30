@@ -847,6 +847,24 @@ function appendChatDocIdToRow(row, chatDocumentId) {
     return uniqueStrings([...oldChatDocIds, chatDocumentId]);
 }
 
+// Recruitly is the master, so clients only request an interview, offer a candidate
+// and handle the offer letter (Matchworkers, 27 Nov 2026). Stage moves, removing a
+// candidate and "Clear all" are staff-only until portal actions update Recruitly.
+const CLIENT_ACTIONS = new Set([
+    "interview",
+    "requested interview",
+    "request interview",
+    "requested interview candidate",
+    "hired",
+    "hired candidate",
+    "uploadofferletter",
+    "removeofferletter",
+]);
+
+function clientMayDo(action) {
+    return CLIENT_ACTIONS.has(String(action || "").trim().toLowerCase());
+}
+
 /* ---------------- GET ---------------- */
 
 export async function GET(req) {
@@ -982,7 +1000,14 @@ export async function POST(req) {
             );
         }
 
-        await assertJobAccess(jobDocumentId);
+        const access = await assertJobAccess(jobDocumentId);
+
+        if (access?.role === "clients" && !clientMayDo(action)) {
+            return Response.json(
+                { ok: false, error: "Clients can only request an interview or offer a candidate." },
+                { status: 403 }
+            );
+        }
 
         if (action === "uploadOfferLetter" && offerLetterFile) {
             uploadedOfferLetter = await uploadOfferLetter(base, token, offerLetterFile);

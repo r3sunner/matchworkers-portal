@@ -100,14 +100,8 @@ function getPipelineCounts(job) {
             soft: "bg-gray-100",
             text: "text-gray-700",
         },
-        {
-            key: "shortlisted",
-            label: "Shortlisted",
-            match: ["shortlisted candidate", "shortlisted"],
-            color: "bg-blue-500",
-            soft: "bg-blue-50",
-            text: "text-blue-700",
-        },
+        // No Shortlisted for clients (Matchworkers, 27 Nov 2026): Recruitly is the
+        // master, so it comes back with two-way sync.
         {
             key: "interview",
             label: "Interview",

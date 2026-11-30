@@ -505,7 +505,16 @@ export async function POST(req) {
             );
         }
 
-        await assertJobAccess(jobDocumentId);
+        const access = await assertJobAccess(jobDocumentId);
+
+        // Changing the stage here is staff-only (the screen offers it to staff only):
+        // Recruitly is the master (Matchworkers, 27 Nov 2026).
+        if (access?.role === "clients") {
+            return Response.json(
+                { ok: false, error: "Only staff can change the pipeline stage." },
+                { status: 403 }
+            );
+        }
 
         const user = await getCurrentUser();
 
