@@ -10,6 +10,7 @@ import {
     createCallCounter,
     jobPipelineForImport,
     placementsForJob,
+    friendlyRecruitlyMessage,
 } from "@/lib/server/recruitly";
 import { ACTION, mapPipelineEntry, placementStatusFor } from "@/lib/server/recruitlyStages";
 import { loadStageLookup } from "@/lib/server/recruitlyStageMap";
@@ -74,7 +75,7 @@ export async function GET(req, { params }) {
             recruitlyCalls: counter.calls,
         });
     } catch (error) {
-        const message = error instanceof RecruitlyError ? error.message : "Recruitly request failed.";
+        const message = error instanceof RecruitlyError ? friendlyRecruitlyMessage(error) : "Recruitly request failed.";
         const status = error instanceof RecruitlyError && error.status === 404 ? 404 : 502;
         return NextResponse.json({ ok: false, error: message, recruitlyCalls: counter.calls }, { status });
     }

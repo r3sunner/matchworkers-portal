@@ -404,3 +404,21 @@ test("limiter: GET-only guard still refuses before waiting or sending", async ()
     await assert.rejects(recruitly.recruitlyRequest("POST", "/api/nova/jobs/list"), /GET-only/);
     assert.equal(sent.length, 0);
 });
+
+test("friendlyRecruitlyMessage: plain words for staff, never the call path", async () => {
+    const { friendlyRecruitlyMessage, RecruitlyError } = await import("../lib/server/recruitly.js");
+    const cases = [
+        [new RecruitlyError("Recruitly request failed: GET /api/nova/pipelines/job/x.", { path: "/x" }), /not answering right now/],
+        [new RecruitlyError("Recruitly returned 503 for GET /x.", { status: 503 }), /not answering right now/],
+        [new RecruitlyError("Recruitly returned 429 for GET /x.", { status: 429 }), /request limit/],
+        [new RecruitlyError("Recruitly returned 401 for GET /x.", { status: 401 }), /refused the portal's access/],
+        [new RecruitlyError("Recruitly returned 404 for GET /x.", { status: 404 }), /not found in Recruitly/],
+        [new RecruitlyError("Recruitly returned 400 for GET /x.", { status: 400 }), /could not complete the request/],
+        [new RecruitlyError("RECRUITLY_API_KEY is not set."), /not set up on the portal/],
+    ];
+    for (const [error, expected] of cases) {
+        const msg = friendlyRecruitlyMessage(error);
+        assert.match(msg, expected);
+        assert.doesNotMatch(msg, /GET|\/api\/|apiKey/);
+    }
+});

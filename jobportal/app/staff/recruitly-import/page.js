@@ -16,6 +16,13 @@ async function fetchJson(url, options) {
     const res = await fetch(url, { cache: "no-store", ...options });
     const json = await res.json().catch(() => null);
 
+    // No answer from the portal itself (e.g. the web server gave up waiting: 502 / 504).
+    if (!json) {
+        throw new Error(
+            `The portal did not answer in time (${res.status}). Wait a minute, reload the job and import again: candidates already imported come back as "updated", never duplicated.`
+        );
+    }
+
     if (!res.ok || !json?.ok) {
         throw new Error(json?.error || `Request failed (${res.status}).`);
     }
@@ -289,7 +296,7 @@ const OUTCOME = {
 // Name-only review row: staff decide. "Same person – link" updates and links
 // the chosen portal candidate; "Import as new candidate" creates a new one
 // (a different person with a similar name). Each asks once more before saving.
-function ReviewActions({ row, busy, onResolve }) {
+function ReviewActions({ row, busy, working, onResolve }) {
     const [asking, setAsking] = useState(null); // { kind: "link", match } | { kind: "new" }
     const matches = row.possibleMatches || [];
 
@@ -329,7 +336,7 @@ function ReviewActions({ row, busy, onResolve }) {
                         onClick={() => onResolve(link ? { linkTo: asking.match.documentId } : { asNew: true })}
                         className="rounded-lg bg-red-700 px-3 py-1.5 font-medium text-white hover:bg-red-800 disabled:opacity-60"
                     >
-                        {busy ? "Importing…" : link ? "Yes, same person – link" : "Yes, different person – create"}
+                        {working ? "Importing…" : link ? "Yes, same person – link" : "Yes, different person – create"}
                     </button>
                 </div>
             </div>
@@ -346,7 +353,9 @@ function ReviewActions({ row, busy, onResolve }) {
                     onClick={() => setAsking({ kind: "link", match: m })}
                     className="rounded-lg border border-green-300 bg-white px-3 py-1.5 text-xs font-medium text-green-800 hover:bg-green-50 disabled:opacity-50"
                 >
-                    Same person – link{matches.length > 1 ? ` to ${m.fullName}` : ""}
+                    {/* Name and reference: several portal candidates can share a name. */}
+                    Same person – link to {m.fullName || "this candidate"}
+                    {m.reference ? ` (${m.reference})` : ""}
                 </button>
             ))}
             <button
@@ -426,7 +435,8 @@ function ImportResult({ result, onResolve, resolvingId }) {
                                     {r.outcome === "review" && r.nameOnly && onResolve ? (
                                         <ReviewActions
                                             row={r}
-                                            busy={resolvingId === r.candidateId}
+                                            busy={Boolean(resolvingId)}
+                                            working={resolvingId === r.candidateId}
                                             onResolve={(choice) => onResolve(r.candidateId, choice)}
                                         />
                                     ) : null}
@@ -669,6 +679,7 @@ export default function RecruitlyImportPage() {
     const [jobLinkError, setJobLinkError] = useState("");
     const [changingJob, setChangingJob] = useState(false);
     const [resolvingId, setResolvingId] = useState(""); // review row being linked / imported as new
+    const resolvingRef = useRef(false); // blocks a second click before the screen updates
 
     const setupRequest = useRef(0);
     const jobsRequest = useRef(0);
@@ -1040,7 +1051,9 @@ export default function RecruitlyImportPage() {
     // new candidate" ({ asNew: true }): imports that one candidate, then replaces
     // its row in the result.
     async function resolveReview(candidateId, choice) {
-        if (!jobId || !candidateId) return;
+        // One review row at a time: all review buttons wait until this one is saved.
+        if (!jobId || !candidateId || resolvingRef.current) return;
+        resolvingRef.current = true;
         setResolvingId(candidateId);
         const patch = (row) =>
             setImportResult((prev) => {
@@ -1077,6 +1090,7 @@ export default function RecruitlyImportPage() {
         } catch (error) {
             patch((r) => ({ ...r, resolveError: error.message }));
         } finally {
+            resolvingRef.current = false;
             setResolvingId("");
         }
     }

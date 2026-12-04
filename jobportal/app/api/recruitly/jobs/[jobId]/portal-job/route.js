@@ -21,7 +21,7 @@
 // if missing there, or to create the portal job (short description).
 import { NextResponse } from "next/server";
 import { verifyStaffSession } from "@/lib/server/requireStaffSession";
-import { RecruitlyError, createCallCounter, getJob, jobPipelineForImport, listJobsCached } from "@/lib/server/recruitly";
+import { RecruitlyError, createCallCounter, getJob, jobPipelineForImport, listJobsCached, friendlyRecruitlyMessage } from "@/lib/server/recruitly";
 import { PortalStrapiError } from "@/lib/server/portalStrapi";
 import { JobImportError, findOrCreatePortalJob, loadClient, portalJobChoices, unlinkPortalJob } from "@/lib/server/recruitlyJobImport";
 
@@ -66,7 +66,8 @@ function failure(error, counter) {
         return NextResponse.json({ ok: false, error: error.message, recruitlyCalls: counter.calls }, { status: error.status });
     }
     if (error instanceof RecruitlyError) {
-        return NextResponse.json({ ok: false, error: error.message, recruitlyCalls: counter.calls }, { status: 502 });
+        console.error("[RECRUITLY_PORTAL_JOB]", error.message);
+        return NextResponse.json({ ok: false, error: friendlyRecruitlyMessage(error), recruitlyCalls: counter.calls }, { status: 502 });
     }
     console.error("[RECRUITLY_PORTAL_JOB]", error instanceof PortalStrapiError ? error.message : error?.name || "Error");
     return NextResponse.json({ ok: false, error: "Could not load or save the portal job.", recruitlyCalls: counter.calls }, { status: 500 });

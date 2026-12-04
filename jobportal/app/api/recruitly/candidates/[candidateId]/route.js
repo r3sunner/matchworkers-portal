@@ -13,6 +13,7 @@ import {
     latestFiles,
     listCandidateFiles,
     toImportCandidate,
+    friendlyRecruitlyMessage,
 } from "@/lib/server/recruitly";
 
 export const runtime = "nodejs";
@@ -59,7 +60,7 @@ export async function GET(req, { params }) {
             recruitlyCalls: counter.calls,
         });
     } catch (error) {
-        const message = error instanceof RecruitlyError ? error.message : "Recruitly request failed.";
+        const message = error instanceof RecruitlyError ? friendlyRecruitlyMessage(error) : "Recruitly request failed.";
         return NextResponse.json({ ok: false, error: message, recruitlyCalls: counter.calls }, { status: 502 });
     }
 }

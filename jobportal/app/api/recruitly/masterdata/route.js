@@ -3,7 +3,7 @@
 // statuses, employment types, genders. One Recruitly call; no personal data.
 import { NextResponse } from "next/server";
 import { verifyStaffSession } from "@/lib/server/requireStaffSession";
-import { RecruitlyError, createCallCounter, getMasterdata } from "@/lib/server/recruitly";
+import { RecruitlyError, createCallCounter, getMasterdata, friendlyRecruitlyMessage } from "@/lib/server/recruitly";
 
 export const runtime = "nodejs";
 
@@ -30,7 +30,7 @@ export async function GET() {
             recruitlyCalls: counter.calls,
         });
     } catch (error) {
-        const message = error instanceof RecruitlyError ? error.message : "Recruitly request failed.";
+        const message = error instanceof RecruitlyError ? friendlyRecruitlyMessage(error) : "Recruitly request failed.";
         return NextResponse.json({ ok: false, error: message, recruitlyCalls: counter.calls }, { status: 502 });
     }
 }

@@ -2,7 +2,7 @@
 // Run: node --test scripts/test-recruitly-job-import.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergePipeline, portalJobFields } from "../lib/server/recruitlyJobImport.js";
+import { mergePipeline, portalJobFields, withJobQueue } from "../lib/server/recruitlyJobImport.js";
 
 const item = (docId, stage, extra = {}) => ({
     id: Math.floor(Math.random() * 1000),
@@ -75,4 +75,28 @@ test("portal job fields from a Recruitly job", () => {
     });
     assert.equal(portalJobFields({ id: "x", statusName: "Open" }, "c").statusList, "open");
     assert.ok(!("location" in data), "Recruitly jobs have no location field");
+});
+
+test("withJobQueue: same job runs one at a time, other jobs are not held up, a failure does not block the next", async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const log = [];
+    const work = (name, ms, fail = false) => async () => {
+        log.push(`start ${name}`);
+        await sleep(ms);
+        log.push(`end ${name}`);
+        if (fail) throw new Error(`${name} failed`);
+        return name;
+    };
+
+    const a = withJobQueue("job-1", work("a", 30, true));
+    const b = withJobQueue("job-1", work("b", 5));
+    const other = withJobQueue("job-2", work("other", 5));
+
+    await assert.rejects(a, /a failed/);
+    assert.equal(await b, "b");
+    assert.equal(await other, "other");
+
+    // "other" (job-2) ran while "a" was still working; "b" (job-1) waited for "a".
+    assert.ok(log.indexOf("end other") < log.indexOf("end a"));
+    assert.ok(log.indexOf("end a") < log.indexOf("start b"));
 });

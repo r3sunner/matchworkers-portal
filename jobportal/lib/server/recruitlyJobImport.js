@@ -339,6 +339,24 @@ export async function findOrCreatePortalJob(
     return { job: createdJob, created: true, joined: false };
 }
 
+// One import at a time per Recruitly job (in this server process). Two saves of
+// the same portal job's candidate list at once locked the database on live
+// (4 Dec 2026), and the later save would also overwrite the earlier one's changes.
+// Requests for the same job wait their turn; other jobs are not held up.
+const jobQueues = (globalThis.__recruitlyJobQueues ??= new Map());
+
+export async function withJobQueue(key, fn) {
+    const previous = jobQueues.get(key) || Promise.resolve();
+    const run = previous.then(() => fn());
+    const tail = run.catch(() => {});
+    jobQueues.set(key, tail);
+    try {
+        return await run;
+    } finally {
+        if (jobQueues.get(key) === tail) jobQueues.delete(key);
+    }
+}
+
 // Existing pipeline entry, re-sent with everything it holds (offer letter and
 // chats included) so saving the list never drops them.
 function keepItem(item) {

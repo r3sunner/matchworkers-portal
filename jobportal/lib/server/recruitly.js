@@ -46,6 +46,20 @@ function waitForSlot() {
     return run;
 }
 
+// Plain-language message for staff screens. The technical detail (call path,
+// status) stays in the server log; staff never see "GET /api/nova/...".
+export function friendlyRecruitlyMessage(error) {
+    const status = Number(error?.status) || 0;
+    if (/RECRUITLY_API_KEY/.test(String(error?.message || ""))) {
+        return "The Recruitly connection is not set up on the portal. Please tell your administrator.";
+    }
+    if (status === 429) return "Recruitly's request limit has been reached. Please wait a minute and try again.";
+    if (status === 401 || status === 403) return "Recruitly refused the portal's access. Please tell your administrator.";
+    if (status === 404) return "This record was not found in Recruitly. Please reload and check it still exists there.";
+    if (status === 0 || status >= 500) return "Recruitly is not answering right now. Please try again in a few minutes.";
+    return "Recruitly could not complete the request. Please try again in a few minutes.";
+}
+
 // R2: the only file categories the portal may pull, by Recruitly category ID.
 // Never add passport, ID or "Birth Certificate and candidate photo" categories.
 export const FILE_CATEGORY_FULL_CANDIDATE_PROFILE = "6b3da17a-ff98-4abf-bc6f-35ed41007d39";

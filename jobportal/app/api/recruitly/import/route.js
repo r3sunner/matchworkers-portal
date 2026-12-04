@@ -23,6 +23,7 @@ import { verifyStaffSession } from "@/lib/server/requireStaffSession";
 import {
     RecruitlyError,
     createCallCounter,
+    friendlyRecruitlyMessage,
     getCandidate,
     getJob,
     jobPipelineForImport,
@@ -48,6 +49,7 @@ import {
     goneFromPipeline,
     pipelineCandidateIds,
     sameIds,
+    withJobQueue,
 } from "@/lib/server/recruitlyJobImport";
 
 export const runtime = "nodejs";
@@ -285,6 +287,11 @@ export async function POST(req) {
     }
 
     const body = await req.json().catch(() => null);
+    // Imports for the same Recruitly job run one after another (see withJobQueue).
+    return withJobQueue(`recruitly-job:${String(body?.jobId || "")}`, () => importRequest(session, body));
+}
+
+async function importRequest(session, body) {
     const jobId = String(body?.jobId || "");
     const clientDocumentId = String(body?.clientDocumentId || "");
     const candidateIds = Array.isArray(body?.candidateIds) ? [...new Set(body.candidateIds.map(String))] : [];
@@ -520,7 +527,7 @@ export async function POST(req) {
         }
         const message =
             error instanceof RecruitlyError
-                ? error.message
+                ? friendlyRecruitlyMessage(error)
                 : error instanceof PortalStrapiError
                   ? `Import failed: the portal refused the change (${error.message}).`
                   : "Import failed.";
