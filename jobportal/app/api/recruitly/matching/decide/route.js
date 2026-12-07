@@ -12,7 +12,7 @@ import { NextResponse } from "next/server";
 import { verifyStaffSession } from "@/lib/server/requireStaffSession";
 import { RecruitlyError, createCallCounter, getCandidate, toImportCandidate } from "@/lib/server/recruitly";
 import { PortalStrapiError, strapiRequest } from "@/lib/server/portalStrapi";
-import { MATCH_STATUS, findConflict, linkCandidate, loadCandidate, unlinkCandidate, updateMatchRow } from "@/lib/server/recruitlyMatching";
+import { MATCH_STATUS, findConflict, importLinkOf, linkCandidate, loadCandidate, unlinkCandidate, updateMatchRow } from "@/lib/server/recruitlyMatching";
 
 export const runtime = "nodejs";
 
@@ -54,6 +54,12 @@ export async function POST(req) {
 
         if (action === "undo") {
             if (row.status === MATCH_STATUS.CONFIRMED) {
+                if (importLinkOf(row)) {
+                    return NextResponse.json(
+                        { ok: false, error: "This candidate was linked by an import. Use “Not the same person – undo link”, which also puts the record back as it was." },
+                        { status: 409 }
+                    );
+                }
                 if (row.note === "Linked by a Recruitly import") {
                     return NextResponse.json({ ok: false, error: "This candidate was linked by an import, not on this screen; nothing to undo here." }, { status: 409 });
                 }

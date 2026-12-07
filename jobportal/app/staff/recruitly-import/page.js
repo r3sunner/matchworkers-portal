@@ -293,6 +293,236 @@ const OUTCOME = {
     removed: { label: "Taken off job", style: "bg-gray-100 text-gray-700 ring-gray-300" },
 };
 
+// Counts for the result chips (the server's summary is rebuilt after each change).
+function summarize(rows) {
+    const count = (o) => rows.filter((r) => r.outcome === o).length;
+    return {
+        created: count("created"),
+        updated: count("updated"),
+        removed: count("removed"),
+        review: count("review"),
+        skipped: count("skipped"),
+        failed: count("failed"),
+        autoLinked: rows.filter((r) => r.autoLinked).length,
+    };
+}
+
+const COMPARE_JOBS_SHOWN = 6;
+
+// Linking a review row reuses what the import read; Recruitly is asked again only
+// for the CV and photo (up to 2 requests). The portal sends at most 25 a minute.
+const RECRUITLY_PER_MINUTE = 25;
+const LINK_CALLS_PER_ROW = 2;
+
+function minutesText(minutes) {
+    const m = Math.max(1, Math.ceil(minutes));
+    return m === 1 ? "about 1 minute" : `about ${m} minutes`;
+}
+
+// While something is saving: warn before the tab is closed, reloaded or left
+// (browser "Leave site?") and before a menu link inside the portal is followed.
+function useLeaveGuard(active) {
+    useEffect(() => {
+        if (!active) return undefined;
+        const message = "The import is still running. If you leave now, the rest is not saved.";
+        const onBeforeUnload = (e) => {
+            e.preventDefault();
+            e.returnValue = message;
+            return message;
+        };
+        const onClick = (e) => {
+            const a = e.target?.closest?.("a[href]");
+            if (!a || a.target === "_blank" || e.defaultPrevented) return;
+            if (!window.confirm(`${message} Leave this page anyway?`)) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        };
+        window.addEventListener("beforeunload", onBeforeUnload);
+        document.addEventListener("click", onClick, true);
+        return () => {
+            window.removeEventListener("beforeunload", onBeforeUnload);
+            document.removeEventListener("click", onClick, true);
+        };
+    }, [active]);
+}
+
+// Review row: the Recruitly candidate next to each possible portal match.
+function CompareMatches({ row, jobRef }) {
+    const matches = row.possibleMatches || [];
+    const jobsOf = (m) => {
+        const jobs = m.jobs || [];
+        if (jobs.length <= COMPARE_JOBS_SHOWN) return jobs.join(", ");
+        return `${jobs.slice(0, COMPARE_JOBS_SHOWN).join(", ")} +${jobs.length - COMPARE_JOBS_SHOWN} more`;
+    };
+    const lines = [
+        ["Name", row.name, (m) => m.fullName],
+        ["Number", row.reference, (m) => m.reference],
+        ["Nationality", row.nationality, (m) => m.nationality],
+        ["Jobs", jobRef, jobsOf],
+    ];
+    return (
+        <div className="mt-2 overflow-x-auto rounded-lg border border-gray-200 bg-white">
+            <table className="text-xs">
+                <thead className="bg-gray-50 text-left">
+                    <tr>
+                        <th className="px-2 py-1" />
+                        <th className="px-2 py-1 font-semibold text-gray-700">Recruitly</th>
+                        {matches.map((m, i) => (
+                            <th key={m.documentId} className="px-2 py-1 font-semibold text-gray-700">
+                                Portal{matches.length > 1 ? ` ${i + 1}` : ""}
+                            </th>
+                        ))}
+                    </tr>
+                </thead>
+                <tbody>
+                    {lines.map(([label, mine, theirs]) => (
+                        <tr key={label} className="border-t border-gray-100 align-top">
+                            <td className="px-2 py-1 text-gray-500">{label}</td>
+                            <td className="px-2 py-1 text-gray-900">{mine || "–"}</td>
+                            {matches.map((m) => (
+                                <td key={m.documentId} className="px-2 py-1 text-gray-900">
+                                    {theirs(m) || "–"}
+                                </td>
+                            ))}
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    );
+}
+
+// Linked automatically (same name on this job): "Not the same person" puts the
+// portal candidate back as it was and imports the Recruitly one as new.
+function UndoAutoLink({ row, busy, working, onUndo }) {
+    const [asking, setAsking] = useState(false);
+    if (!asking) {
+        return (
+            <div className="mt-2">
+                <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setAsking(true)}
+                    className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                >
+                    Not the same person – undo link
+                </button>
+            </div>
+        );
+    }
+    return (
+        <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-gray-700">
+            <p>
+                Only if <span className="font-semibold">{row.name}</span> is a <span className="font-semibold">different person</span> from
+                the portal candidate <span className="font-semibold">{row.undo?.portalName || "linked"}</span>. That record is put back as it
+                was before this import (details, CV, photo, old reference) and {row.name} is imported as a new candidate.
+            </p>
+            <div className="mt-2 flex gap-2">
+                <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setAsking(false)}
+                    className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                >
+                    Cancel
+                </button>
+                <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onUndo}
+                    className="rounded-lg bg-red-700 px-3 py-1.5 font-medium text-white hover:bg-red-800 disabled:opacity-60"
+                >
+                    {working ? "Undoing…" : "Yes, different person – undo"}
+                </button>
+            </div>
+        </div>
+    );
+}
+
+// Review rows with exactly one possible portal match can be linked together:
+// tick them (or Select all), then "Link selected".
+function BulkLinkBar({ rows, picked, setPicked, busy, progress, onBulkLink }) {
+    const [asking, setAsking] = useState(false);
+    const chosen = rows.filter((r) => picked.includes(r.candidateId));
+    return (
+        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-gray-800">
+            <div className="flex flex-wrap items-center gap-2">
+                <span>
+                    {rows.length} review {rows.length === 1 ? "row has" : "rows have"} one possible portal match. Tick the ones that are the
+                    same person and link them together.
+                </span>
+                <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setPicked(rows.map((r) => r.candidateId))}
+                    className="rounded-lg border border-gray-300 bg-white px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                >
+                    Select all ({rows.length})
+                </button>
+                <button
+                    type="button"
+                    disabled={busy || chosen.length === 0}
+                    onClick={() => setPicked([])}
+                    className="rounded-lg border border-gray-300 bg-white px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                >
+                    Clear
+                </button>
+                <button
+                    type="button"
+                    disabled={busy || chosen.length === 0}
+                    onClick={() => setAsking(true)}
+                    className="rounded-lg bg-red-700 px-3 py-1 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                >
+                    Link selected ({chosen.length})
+                </button>
+            </div>
+            {progress ? (
+                <p className="mt-2 text-xs text-gray-700">
+                    Linking {Math.min(progress.done + 1, progress.total)}–{Math.min(progress.done + IMPORT_BATCH, progress.total)} of{" "}
+                    {progress.total}…
+                    {progress.leftMs ? ` ${minutesText(progress.leftMs / 60000)} left.` : ""}{" "}
+                    Keep this page open until it finishes.
+                </p>
+            ) : null}
+            {asking && !progress ? (
+                <div className="mt-2 rounded-lg border border-amber-300 bg-white p-3 text-xs text-gray-700">
+                    <p>
+                        Link the <span className="font-semibold">{chosen.length}</span> ticked Recruitly{" "}
+                        {chosen.length === 1 ? "candidate" : "candidates"} to the portal candidate shown next to each? Each portal record is
+                        updated from Recruitly and gets the CA number; its old reference is kept. Nothing new is created. Each link can be
+                        undone later.
+                    </p>
+                    <p className="mt-1 text-gray-600">
+                        Takes up to {minutesText((chosen.length * LINK_CALLS_PER_ROW) / RECRUITLY_PER_MINUTE)}. Keep this page open until it
+                        finishes.
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setAsking(false)}
+                            className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 font-medium text-gray-700 hover:bg-gray-50"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="button"
+                            disabled={busy || chosen.length === 0}
+                            onClick={() => {
+                                setAsking(false);
+                                onBulkLink(chosen);
+                            }}
+                            className="rounded-lg bg-red-700 px-3 py-1.5 font-medium text-white hover:bg-red-800 disabled:opacity-60"
+                        >
+                            Yes, link {chosen.length}
+                        </button>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
 // Name-only review row: staff decide. "Same person – link" updates and links
 // the chosen portal candidate; "Import as new candidate" creates a new one
 // (a different person with a similar name). Each asks once more before saving.
@@ -370,9 +600,38 @@ function ReviewActions({ row, busy, working, onResolve }) {
     );
 }
 
-function ImportResult({ result, onResolve, resolvingId }) {
+function ImportResult({ result, onResolve, onBulkLink, onUndo, resolvingId, bulkProgress }) {
     const s = result?.summary || {};
     const rows = result?.results || [];
+    const busy = Boolean(resolvingId) || Boolean(bulkProgress);
+    const jobRef = result?.job?.referenceNo || "this job";
+    const [picked, setPicked] = useState([]); // review rows ticked for "Link selected"
+    // Only rows whose one possible match is not offered to another row too (two
+    // Recruitly people with the same name): those are decided one by one.
+    const single = rows.filter((r) => r.outcome === "review" && r.nameOnly && (r.possibleMatches || []).length === 1);
+    const matchCount = new Map();
+    for (const r of single) matchCount.set(r.possibleMatches[0].documentId, (matchCount.get(r.possibleMatches[0].documentId) || 0) + 1);
+    const bulkRows = onBulkLink ? single.filter((r) => matchCount.get(r.possibleMatches[0].documentId) === 1) : [];
+    const togglePick = (id) => setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    // Result labels filter the list (a big job has hundreds of rows): "all", an
+    // outcome, or "autoLinked".
+    const [filter, setFilter] = useState("all");
+    const shown = filter === "all" ? rows : rows.filter((r) => (filter === "autoLinked" ? r.autoLinked : r.outcome === filter));
+    const chip = (key, label, style) => (
+        <button
+            key={key}
+            type="button"
+            aria-pressed={filter === key}
+            onClick={() => setFilter(filter === key && key !== "all" ? "all" : key)}
+            className={cls(
+                "rounded-full px-3 py-1 font-medium ring-1",
+                style,
+                filter === key ? "ring-2 ring-gray-800" : "hover:brightness-95"
+            )}
+        >
+            {label}
+        </button>
+    );
     return (
         <div aria-live="polite">
             {result?.job ? (
@@ -381,38 +640,82 @@ function ImportResult({ result, onResolve, resolvingId }) {
                     {result.job.created ? "was created for this client." : "was updated."}
                 </p>
             ) : null}
-            <div className="flex flex-wrap gap-2 text-xs">
-                {["created", "updated", "removed", "review", "skipped", "failed"].map((k) =>
-                    s[k] ? (
-                        <span key={k} className={cls("rounded-full px-3 py-1 font-medium ring-1", OUTCOME[k].style)}>
-                            {s[k]} {OUTCOME[k].label.toLowerCase()}
-                        </span>
-                    ) : null
-                )}
+            {/* Stays at the top of the window while the list scrolls. */}
+            <div className="sticky -top-5 sm:-top-6 z-10 -mx-1 bg-white px-1 pb-2 pt-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-gray-500">Show:</span>
+                    {chip("all", `All ${rows.length}`, "bg-white text-gray-700 ring-gray-300")}
+                    {["review", "created", "updated", "removed", "skipped", "failed"].map((k) =>
+                        s[k] ? chip(k, `${s[k]} ${OUTCOME[k].label.toLowerCase()}`, OUTCOME[k].style) : null
+                    )}
+                    {s.autoLinked
+                        ? chip("autoLinked", `${s.autoLinked} linked automatically (same name on ${jobRef})`, "bg-sky-50 text-sky-700 ring-sky-200")
+                        : null}
+                </div>
+                {bulkRows.length ? (
+                    <BulkLinkBar
+                        rows={bulkRows}
+                        picked={picked}
+                        setPicked={setPicked}
+                        busy={busy}
+                        progress={bulkProgress}
+                        onBulkLink={onBulkLink}
+                    />
+                ) : null}
             </div>
             <div className="mt-4 overflow-x-auto rounded-xl border border-gray-200">
                 <table className="min-w-full text-sm">
                     <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                         <tr>
-                            <th className="px-4 py-3 font-semibold">Candidate</th>
-                            <th className="px-3 py-3 font-semibold">Result</th>
+                            <th className="min-w-[10rem] px-4 py-3 font-semibold">Candidate</th>
+                            <th className="whitespace-nowrap px-3 py-3 font-semibold">Result</th>
                             <th className="px-3 py-3 font-semibold">Details</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {rows.map((r) => (
+                        {shown.length === 0 ? (
+                            <tr>
+                                <td colSpan={3} className="px-4 py-6 text-center text-sm text-gray-500">
+                                    Nothing left here.{" "}
+                                    <button type="button" onClick={() => setFilter("all")} className="font-medium text-red-700 hover:underline">
+                                        Show all
+                                    </button>
+                                </td>
+                            </tr>
+                        ) : null}
+                        {shown.map((r) => (
                             <tr key={r.candidateId} className="border-t border-gray-100 align-top">
                                 <td className="px-4 py-3">
-                                    <div className="font-medium text-gray-900">{r.name || r.candidateId}</div>
-                                    {r.reference ? <div className="text-xs text-gray-500">{r.reference}</div> : null}
+                                    <div className="flex items-start gap-2">
+                                        {bulkRows.includes(r) ? (
+                                            <input
+                                                type="checkbox"
+                                                className="mt-1 h-4 w-4 accent-red-700"
+                                                aria-label={`Tick ${r.name || r.candidateId} to link`}
+                                                checked={picked.includes(r.candidateId)}
+                                                disabled={busy}
+                                                onChange={() => togglePick(r.candidateId)}
+                                            />
+                                        ) : null}
+                                        <div>
+                                            <div className="font-medium text-gray-900">{r.name || r.candidateId}</div>
+                                            {r.reference ? <div className="text-xs text-gray-500">{r.reference}</div> : null}
+                                        </div>
+                                    </div>
                                 </td>
                                 <td className="px-3 py-3">
-                                    <span className={cls("inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ring-1", OUTCOME[r.outcome]?.style)}>
+                                    <span className={cls("inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ring-1", OUTCOME[r.outcome]?.style)}>
                                         {OUTCOME[r.outcome]?.label || r.outcome}
                                     </span>
                                 </td>
                                 <td className="px-3 py-3 text-xs text-gray-600">
-                                    {r.outcome === "updated" && r.matchedBy ? <div>Matched existing candidate by {r.matchedBy}</div> : null}
+                                    {r.outcome === "updated" && r.autoLinked ? (
+                                        <div className="font-medium text-sky-800">
+                                            Linked automatically to {r.undo?.portalName || "the portal candidate"} ({r.matchedBy})
+                                        </div>
+                                    ) : r.outcome === "updated" && r.matchedBy ? (
+                                        <div>Matched existing candidate by {r.matchedBy}</div>
+                                    ) : null}
                                     {r.stageNote ? <div className="text-gray-800">{r.stageNote}</div> : null}
                                     {r.files ? (
                                         <div className="text-gray-600">
@@ -421,7 +724,10 @@ function ImportResult({ result, onResolve, resolvingId }) {
                                         </div>
                                     ) : null}
                                     {r.reason ? <div>{r.reason}</div> : null}
-                                    {(r.possibleMatches || []).map((m) => (
+                                    {r.outcome === "review" && r.nameOnly && (r.possibleMatches || []).length ? (
+                                        <CompareMatches row={r} jobRef={jobRef} />
+                                    ) : null}
+                                    {(r.outcome === "review" && r.nameOnly ? [] : r.possibleMatches || []).map((m) => (
                                         <div key={m.documentId} className="text-gray-500">
                                             Possible match: {m.fullName || "(no name)"}
                                             {m.reference ? ` (${m.reference})` : ""}
@@ -435,9 +741,17 @@ function ImportResult({ result, onResolve, resolvingId }) {
                                     {r.outcome === "review" && r.nameOnly && onResolve ? (
                                         <ReviewActions
                                             row={r}
-                                            busy={Boolean(resolvingId)}
+                                            busy={busy}
                                             working={resolvingId === r.candidateId}
                                             onResolve={(choice) => onResolve(r.candidateId, choice)}
+                                        />
+                                    ) : null}
+                                    {r.outcome === "updated" && r.undo && onUndo ? (
+                                        <UndoAutoLink
+                                            row={r}
+                                            busy={busy}
+                                            working={resolvingId === r.candidateId}
+                                            onUndo={() => onUndo(r)}
                                         />
                                     ) : null}
                                     {r.resolveError ? <div className="mt-1 text-red-700">{r.resolveError}</div> : null}
@@ -680,6 +994,8 @@ export default function RecruitlyImportPage() {
     const [changingJob, setChangingJob] = useState(false);
     const [resolvingId, setResolvingId] = useState(""); // review row being linked / imported as new
     const resolvingRef = useRef(false); // blocks a second click before the screen updates
+    const [bulkProgress, setBulkProgress] = useState(null); // { done, total, startedAt, leftMs } while "Link selected" runs
+    useLeaveGuard(importing || Boolean(bulkProgress) || Boolean(resolvingId));
 
     const setupRequest = useRef(0);
     const jobsRequest = useRef(0);
@@ -923,6 +1239,13 @@ export default function RecruitlyImportPage() {
         loadPortalJobs(nextJobId);
     }
 
+    // Reload / Retry: loadPipeline clears the portal job step, so read it again too
+    // (it used to stay empty: "new portal job" shown, Import blocked).
+    function reloadJob(options) {
+        loadPipeline(jobId, options);
+        loadPortalJobs(jobId);
+    }
+
     async function saveLink(recruitlyCompanyId) {
         if (!client) return;
         setSavingLink(true);
@@ -1024,20 +1347,7 @@ export default function RecruitlyImportPage() {
         } finally {
             if (results.size) {
                 const rows = [...results.values()];
-                const count = (o) => rows.filter((r) => r.outcome === o).length;
-                setImportResult({
-                    job,
-                    results: rows,
-                    recruitlyCalls: calls,
-                    summary: {
-                        created: count("created"),
-                        updated: count("updated"),
-                        removed: count("removed"),
-                        review: count("review"),
-                        skipped: count("skipped"),
-                        failed: count("failed"),
-                    },
-                });
+                setImportResult({ job, results: rows, recruitlyCalls: calls, summary: summarize(rows) });
             }
             setImporting(false);
             setImportProgress(null);
@@ -1050,29 +1360,21 @@ export default function RecruitlyImportPage() {
     // Review row → "Same person – link" ({ linkTo: portal documentId }) or "Import as
     // new candidate" ({ asNew: true }): imports that one candidate, then replaces
     // its row in the result.
+    // Replaces result rows (by Recruitly candidate ID) and recounts the chips.
+    function replaceRows(change) {
+        setImportResult((prev) => {
+            if (!prev) return prev;
+            const results = prev.results.map((r) => (r.outcome !== "removed" && change(r)) || r);
+            return { ...prev, results, summary: summarize(results) };
+        });
+    }
+
     async function resolveReview(candidateId, choice) {
         // One review row at a time: all review buttons wait until this one is saved.
         if (!jobId || !candidateId || resolvingRef.current) return;
         resolvingRef.current = true;
         setResolvingId(candidateId);
-        const patch = (row) =>
-            setImportResult((prev) => {
-                if (!prev) return prev;
-                const results = prev.results.map((r) => (r.candidateId === candidateId ? row(r) : r));
-                const count = (o) => results.filter((r) => r.outcome === o).length;
-                return {
-                    ...prev,
-                    results,
-                    summary: {
-                        created: count("created"),
-                        updated: count("updated"),
-                        removed: count("removed"),
-                        review: count("review"),
-                        skipped: count("skipped"),
-                        failed: count("failed"),
-                    },
-                };
-            });
+        const patch = (row) => replaceRows((r) => (r.candidateId === candidateId ? row(r) : null));
         try {
             const json = await fetchJson("/api/recruitly/import/", {
                 method: "POST",
@@ -1087,6 +1389,72 @@ export default function RecruitlyImportPage() {
             });
             const row = (json.results || []).find((r) => r.candidateId === candidateId);
             if (row) patch(() => row);
+        } catch (error) {
+            patch((r) => ({ ...r, resolveError: error.message }));
+        } finally {
+            resolvingRef.current = false;
+            setResolvingId("");
+        }
+    }
+
+    // "Link selected": each ticked review row is linked to its one possible portal
+    // match, IMPORT_BATCH per request (the server saves them one by one, one job
+    // at a time). Stops at the first error; rows already linked stay linked.
+    async function bulkLink(rows) {
+        if (!jobId || !rows.length || resolvingRef.current) return;
+        resolvingRef.current = true;
+        const startedAt = Date.now();
+        setBulkProgress({ done: 0, total: rows.length, startedAt });
+        try {
+            for (let i = 0; i < rows.length; i += IMPORT_BATCH) {
+                const part = rows.slice(i, i + IMPORT_BATCH);
+                try {
+                    const json = await fetchJson("/api/recruitly/import/", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            jobId,
+                            clientDocumentId,
+                            candidateIds: part.map((r) => r.candidateId),
+                            linkTo: Object.fromEntries(part.map((r) => [r.candidateId, r.possibleMatches[0].documentId])),
+                            freshPipeline: false,
+                        }),
+                    });
+                    const byId = new Map((json.results || []).map((r) => [r.candidateId, r]));
+                    replaceRows((r) => byId.get(r.candidateId) || null);
+                } catch (error) {
+                    const failed = new Set(rows.slice(i).map((r) => r.candidateId));
+                    replaceRows((r) => (failed.has(r.candidateId) ? { ...r, resolveError: `Not linked: ${error.message}` } : null));
+                    break;
+                }
+                const done = Math.min(i + IMPORT_BATCH, rows.length);
+                const leftMs = ((Date.now() - startedAt) / done) * (rows.length - done);
+                setBulkProgress({ done, total: rows.length, startedAt, leftMs });
+            }
+        } finally {
+            resolvingRef.current = false;
+            setBulkProgress(null);
+        }
+    }
+
+    // "Not the same person" on an automatically linked row.
+    async function undoAutoLink(row) {
+        if (!jobId || !row?.undo || resolvingRef.current) return;
+        resolvingRef.current = true;
+        setResolvingId(row.candidateId);
+        const patch = (next) => replaceRows((r) => (r.candidateId === row.candidateId ? next(r) : null));
+        try {
+            const json = await fetchJson("/api/recruitly/import/", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    jobId,
+                    clientDocumentId,
+                    undoLink: { candidateId: row.candidateId, portalDocumentId: row.undo.portalDocumentId, before: row.undo.before },
+                }),
+            });
+            const next = (json.results || []).find((r) => r.candidateId === row.candidateId);
+            if (next) patch(() => next);
         } catch (error) {
             patch((r) => ({ ...r, resolveError: error.message }));
         } finally {
@@ -1326,7 +1694,7 @@ export default function RecruitlyImportPage() {
                             </div>
                             <button
                                 type="button"
-                                onClick={() => loadPipeline(jobId, { fresh: true })}
+                                onClick={() => reloadJob({ fresh: true })}
                                 disabled={loadingPipeline}
                                 className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                             >
@@ -1334,7 +1702,7 @@ export default function RecruitlyImportPage() {
                             </button>
                         </div>
 
-                        <ErrorBox message={pipelineError} onRetry={() => loadPipeline(jobId)} />
+                        <ErrorBox message={pipelineError} onRetry={() => reloadJob()} />
                         {loadingPipeline ? <Spinner label="Loading candidates from Recruitly…" /> : null}
 
                         {pipeline ? (
@@ -1361,7 +1729,7 @@ export default function RecruitlyImportPage() {
                                 {!pipeline.complete || pipeline.placementsComplete === false ? (
                                     <ErrorBox
                                         message="Recruitly did not send the full list. Reload before importing."
-                                        onRetry={() => loadPipeline(jobId)}
+                                        onRetry={() => reloadJob()}
                                     />
                                 ) : null}
 
@@ -1691,6 +2059,8 @@ export default function RecruitlyImportPage() {
                     title={importError ? "Import failed" : "Import result"}
                     wide
                     onClose={() => {
+                        // Not while review rows are being linked / undone.
+                        if (resolvingRef.current) return;
                         setConfirm(null);
                         setImportResult(null);
                         setImportError("");
@@ -1698,7 +2068,14 @@ export default function RecruitlyImportPage() {
                 >
                     {importError ? <ErrorBox message={importError} /> : null}
                     {importResult ? (
-                        <ImportResult result={importResult} onResolve={resolveReview} resolvingId={resolvingId} />
+                        <ImportResult
+                            result={importResult}
+                            onResolve={resolveReview}
+                            onBulkLink={bulkLink}
+                            onUndo={undoAutoLink}
+                            resolvingId={resolvingId}
+                            bulkProgress={bulkProgress}
+                        />
                     ) : null}
                     <div className="mt-5 flex justify-end gap-3">
                         {importError ? (

@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 process.env.STRAPI_BASE_URL = "http://strapi.test/api";
 process.env.STRAPI_TOKEN = "FAKE-TOKEN";
 
-const { nameKey, namesLookAlike, suggestForJob, mergeSuggestions, normalizeCaNumber } = await import("../lib/server/recruitlyMatching.js");
+const { nameKey, namesLookAlike, suggestForJob, mergeSuggestions, normalizeCaNumber, sameJobNameMatch, cleanUndoSnapshot, autoLinkOf, importLinkOf } = await import(
+    "../lib/server/recruitlyMatching.js"
+);
 
 test("names compared without case, accents, punctuation or word order", () => {
     assert.equal(nameKey("Iván  Petrov"), nameKey("petrov, IVAN"));
@@ -95,4 +97,145 @@ test("import name check: empty names never match", () => {
     assert.equal(namesLookAlike("", "Ivan Petrov"), false);
     assert.equal(namesLookAlike(null, null), false);
     assert.equal(namesLookAlike("Ivan", "ivan"), true, "same single name, exact");
+});
+
+// ---------- Automatic link: same name on the same job (5 Dec 2026) ----------
+
+const jobEntries = [
+    { candidateId: "r1", candidateName: "Ivan Petrov" },
+    { candidateId: "r2", candidateName: "Georgi Dimitrov" },
+    { candidateId: "r3", candidateName: "Georgi Dimitrov" },
+    { candidateId: "r4", candidateName: "Maria Ivanova" },
+];
+
+test("auto-link: unique name on both sides, portal candidate not linked → linked", () => {
+    const portal = sameJobNameMatch({
+        fullName: "Ivan Petrov",
+        recruitlyId: "r1",
+        jobCandidates: [
+            { documentId: "p1", fullName: "PETROV, Iván" },
+            { documentId: "p2", fullName: "Maria Ivanova", recruitlyId: "r4" },
+        ],
+        entries: jobEntries,
+    });
+    assert.equal(portal?.documentId, "p1");
+});
+
+test("auto-link: middle name on one side still counts as the same name", () => {
+    const portal = sameJobNameMatch({
+        fullName: "Ivan Georgiev Petrov",
+        recruitlyId: "r9",
+        jobCandidates: [{ documentId: "p1", fullName: "Ivan Petrov" }],
+        entries: [{ candidateId: "r9", candidateName: "Ivan Georgiev Petrov" }],
+    });
+    assert.equal(portal?.documentId, "p1");
+});
+
+test("auto-link: two people with the name in Recruitly → no link (review)", () => {
+    const portal = sameJobNameMatch({
+        fullName: "Georgi Dimitrov",
+        recruitlyId: "r2",
+        jobCandidates: [{ documentId: "p1", fullName: "Georgi Dimitrov" }],
+        entries: jobEntries,
+    });
+    assert.equal(portal, null);
+});
+
+test("auto-link: two portal candidates with the name on the job → no link", () => {
+    const portal = sameJobNameMatch({
+        fullName: "Ivan Petrov",
+        recruitlyId: "r1",
+        jobCandidates: [
+            { documentId: "p1", fullName: "Ivan Petrov" },
+            { documentId: "p2", fullName: "Petrov Ivan" },
+        ],
+        entries: jobEntries,
+    });
+    assert.equal(portal, null);
+});
+
+test("auto-link: portal candidate already linked (Recruitly ID or CA number) → no link", () => {
+    for (const linked of [{ recruitlyId: "rX" }, { caNumber: "CA-100001" }]) {
+        const portal = sameJobNameMatch({
+            fullName: "Ivan Petrov",
+            recruitlyId: "r1",
+            jobCandidates: [{ documentId: "p1", fullName: "Ivan Petrov", ...linked }],
+            entries: jobEntries,
+        });
+        assert.equal(portal, null);
+    }
+});
+
+test("auto-link: a linked and an unlinked portal candidate with the name → no link", () => {
+    const portal = sameJobNameMatch({
+        fullName: "Ivan Petrov",
+        recruitlyId: "r1",
+        jobCandidates: [
+            { documentId: "p1", fullName: "Ivan Petrov", recruitlyId: "rX" },
+            { documentId: "p2", fullName: "Ivan Petrov" },
+        ],
+        entries: jobEntries,
+    });
+    assert.equal(portal, null);
+});
+
+test("auto-link: not on the Recruitly job, no name or no match → no link", () => {
+    const base = { jobCandidates: [{ documentId: "p1", fullName: "Ivan Petrov" }], entries: jobEntries };
+    assert.equal(sameJobNameMatch({ ...base, fullName: "Ivan Petrov", recruitlyId: "r7" }), null);
+    assert.equal(sameJobNameMatch({ ...base, fullName: "", recruitlyId: "r1" }), null);
+    assert.equal(sameJobNameMatch({ ...base, fullName: "Ivan", recruitlyId: "r1" }), null);
+    assert.equal(sameJobNameMatch({ ...base, fullName: "Olga Petrova", recruitlyId: "r1" }), null);
+});
+
+test("undo snapshot: known fields restored, link always removed, roles set", () => {
+    const data = cleanUndoSnapshot({
+        recruitlyId: "should-not-stay",
+        caNumber: "CA-1",
+        referenceNumber: "CAN_77",
+        previousReference: null,
+        fullName: "Ivan Petrov",
+        numberOfExperience: 4,
+        CV: 12,
+        profileImage: null,
+        job_roles: ["abc123"],
+        role: "admin", // unknown: ignored
+    });
+    assert.deepEqual(data, {
+        recruitlyId: null,
+        caNumber: null,
+        referenceNumber: "CAN_77",
+        previousReference: null,
+        fullName: "Ivan Petrov",
+        numberOfExperience: 4,
+        CV: 12,
+        profileImage: null,
+        job_roles: { set: ["abc123"] },
+    });
+});
+
+test("undo snapshot: odd values refused", () => {
+    assert.equal(cleanUndoSnapshot(null), null);
+    assert.equal(cleanUndoSnapshot([]), null);
+    assert.equal(cleanUndoSnapshot({ fullName: { $ne: 1 } }), null);
+    assert.equal(cleanUndoSnapshot({ CV: "12" }), null);
+    assert.equal(cleanUndoSnapshot({ CV: -1 }), null);
+    assert.equal(cleanUndoSnapshot({ job_roles: "abc" }), null);
+    assert.equal(cleanUndoSnapshot({ job_roles: ["a/b"] }), null);
+});
+
+test("autoLinkOf: only confirmed rows holding an automatic link", () => {
+    const auto = { recruitlyId: "r1", name: "Ivan Petrov", autoLink: { jobId: "j1", before: {} } };
+    assert.equal(autoLinkOf({ status: "confirmed", suggestions: [auto] }), auto);
+    assert.equal(autoLinkOf({ status: "no_suggestion", suggestions: [auto] }), null);
+    assert.equal(autoLinkOf({ status: "confirmed", suggestions: [{ recruitlyId: "r1", name: "x" }] }), null);
+    assert.equal(autoLinkOf({ status: "confirmed", suggestions: null }), null);
+    assert.equal(autoLinkOf(null), null);
+});
+
+test("importLinkOf: automatic and staff links; autoLinkOf only automatic", () => {
+    const staff = { recruitlyId: "r2", name: "Maria Ivanova", autoLink: { kind: "staff", jobId: "j1", before: {} } };
+    const row = { status: "confirmed", suggestions: [staff] };
+    assert.equal(importLinkOf(row), staff);
+    assert.equal(autoLinkOf(row), null);
+    assert.equal(importLinkOf({ status: "rejected", suggestions: [staff] }), null);
 });

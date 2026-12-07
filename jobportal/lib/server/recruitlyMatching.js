@@ -1,6 +1,7 @@
 // R4: link the existing portal candidates (created before the Recruitly import)
 // to their Recruitly records. Agreed with Matchworkers (16 Nov): nothing is
-// linked automatically. The portal suggests a match where it can find one and
+// linked automatically (one exception since 5 Dec: same name on the same job
+// during an import, see sameJobNameMatch). The portal suggests a match where it can find one and
 // staff confirm or reject each candidate on the review screen.
 //
 // Suggestion source: the same name on the same job in Recruitly. For every
@@ -41,8 +42,9 @@ export function nameKey(name) {
 // Import (R4): could two names be the same person? Same words in any order,
 // without accents, case or punctuation ("Petrov, Ivan" = "Iván PETROV"), or all
 // words of the shorter name inside the longer one when it has at least two words
-// ("Ivan Petrov" ⊂ "Ivan Georgiev Petrov"). Used only to send a candidate to
-// "Needs review" instead of creating a second copy; never to link automatically.
+// ("Ivan Petrov" ⊂ "Ivan Georgiev Petrov"). Sends a candidate to "Needs review"
+// instead of creating a second copy; links automatically only through
+// sameJobNameMatch (same name, unique, on the same job).
 export function namesLookAlike(a, b) {
     const x = nameKey(a);
     const y = nameKey(b);
@@ -57,6 +59,99 @@ export function namesLookAlike(a, b) {
         pool.splice(at, 1);
     }
     return true;
+}
+
+// Import: link automatically by name on the same job (Matchworkers, 5 Dec 2026;
+// replaces the 16 Nov "never by name" rule for this one case only). When a
+// Recruitly job is imported into its linked portal job, a Recruitly candidate is
+// linked to the portal candidate already on that portal job with the same or a
+// similar name (namesLookAlike), but only when all of these hold:
+// - exactly one candidate on the portal job has a name like this, and it is not
+//   linked to Recruitly yet (no Recruitly ID, no CA number);
+// - exactly one person on the Recruitly job (rejected included) has a name like
+//   this: this candidate.
+// Anything else (two people with the name on either side, already linked) goes
+// to "Needs review" as before.
+// jobCandidates: [{ documentId, fullName, recruitlyId, caNumber }] on the portal job
+// entries: all Recruitly pipeline entries of the job
+// Returns the portal candidate to link, or null.
+export function sameJobNameMatch({ fullName, recruitlyId, jobCandidates, entries }) {
+    if (!nameKey(fullName) || !recruitlyId) return null;
+
+    const onJob = new Map();
+    for (const c of jobCandidates || []) {
+        if (c?.documentId && namesLookAlike(c.fullName, fullName)) onJob.set(c.documentId, c);
+    }
+    if (onJob.size !== 1) return null;
+    const [portal] = onJob.values();
+    if (String(portal.recruitlyId || "").trim() || String(portal.caNumber || "").trim()) return null;
+
+    const people = new Set();
+    for (const e of entries || []) {
+        const id = String(e?.candidateId || "");
+        if (id && namesLookAlike(e?.candidateName, fullName)) people.add(id);
+    }
+    if (people.size !== 1 || !people.has(String(recruitlyId))) return null;
+
+    return portal;
+}
+
+// Automatic link (same name on the same job) → undo. Before the import changes
+// the portal candidate, the fields it can write are read and returned with the
+// result row; "Not the same person" sends them back to restore the record.
+// Only these fields are ever restored.
+export const UNDO_FIELDS = [
+    "recruitlyId",
+    "caNumber",
+    "referenceNumber",
+    "previousReference",
+    "fullName",
+    "firstName",
+    "lastName",
+    "genderList",
+    "nationalityList",
+    "shortSummary",
+    "numberOfExperience",
+    "workingVideoLink",
+    "birthDate",
+    "maritalStatusList",
+    "englishLevelList",
+    "currentCompany",
+    "previousCompany",
+    "currentJobExperiece",
+    "previousJobExperiece",
+    "miScreeningVideoLink",
+    "dateScreeningInterview",
+];
+export const UNDO_FILES = ["CV", "profileImage"];
+
+const UNDO_ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+// The snapshot comes back from the browser: only known fields and plain values.
+// The link itself is always removed, whatever was sent.
+export function cleanUndoSnapshot(before) {
+    if (!before || typeof before !== "object" || Array.isArray(before)) return null;
+    const data = {};
+    for (const k of UNDO_FIELDS) {
+        const v = before[k];
+        if (v === undefined) continue;
+        if (v === null || typeof v === "number" || typeof v === "boolean" || (typeof v === "string" && v.length <= 20000)) data[k] = v;
+        else return null;
+    }
+    for (const k of UNDO_FILES) {
+        const v = before[k];
+        if (v === undefined) continue;
+        if (v === null || (Number.isInteger(v) && v > 0)) data[k] = v;
+        else return null;
+    }
+    if (before.job_roles !== undefined) {
+        const roles = before.job_roles;
+        if (!Array.isArray(roles) || roles.length > 50 || !roles.every((r) => typeof r === "string" && UNDO_ID.test(r))) return null;
+        data.job_roles = { set: roles };
+    }
+    data.recruitlyId = null;
+    data.caNumber = null;
+    return data;
 }
 
 // Pure: suggestions for one job.
@@ -147,6 +242,78 @@ export function createMatchRow(data) {
 
 export function updateMatchRow(documentId, data) {
     return strapiRequest(`${MATCHES}/${encodeURIComponent(documentId)}`, { method: "PUT", body: { data } });
+}
+
+// Automatic link by an import (same name on the same job) → kept on the
+// candidate's review row, so it is listed on the Match Candidates screen
+// ("Linked automatically") and can be undone there or from the import result.
+// The row is confirmed; its one suggestion carries the Recruitly person and
+// autoLink: { jobId, clientDocumentId, jobRef, before } (before = the portal
+// record as it was, for the undo). Stored in the existing JSON field: no new
+// database column.
+// The same is kept for links staff choose on the import screen ("Same person –
+// link", "Link selected"): autoLink.kind = "staff"; those stay under "Confirmed"
+// and can be undone there too.
+export const AUTO_LINK_NOTE = "Linked automatically by an import";
+export const STAFF_LINK_NOTE = "Linked on the import screen by staff";
+
+// Any link made by an import that can be undone (automatic or staff choice).
+export function importLinkOf(row) {
+    if (row?.status !== MATCH_STATUS.CONFIRMED || !Array.isArray(row?.suggestions)) return null;
+    return row.suggestions.find((s) => s?.autoLink && s.recruitlyId) || null;
+}
+
+// Only the automatic ones (same name on the same job).
+export function autoLinkOf(row) {
+    const link = importLinkOf(row);
+    return link && link.autoLink.kind !== "staff" ? link : null;
+}
+
+export async function recordAutoLink({
+    candidateDocumentId,
+    recruitlyId,
+    caNumber,
+    recruitlyName,
+    jobRef,
+    jobId,
+    clientDocumentId,
+    before,
+    by,
+    kind = "auto",
+    wasOnJob = true,
+}) {
+    const staff = kind === "staff";
+    const [row] = await matchRowsFor([candidateDocumentId]);
+    // The same link saved again (sent twice): keep the first copy of the record.
+    if (importLinkOf(row)?.recruitlyId === String(recruitlyId)) return;
+    const data = {
+        status: MATCH_STATUS.CONFIRMED,
+        linkedRecruitlyId: String(recruitlyId),
+        linkedCaNumber: caNumber || null,
+        decidedBy: by || "staff",
+        decidedAt: new Date().toISOString(),
+        note: staff ? `${STAFF_LINK_NOTE} (${jobRef})` : `${AUTO_LINK_NOTE} (same name on ${jobRef})`,
+        suggestions: [
+            {
+                recruitlyId: String(recruitlyId),
+                name: recruitlyName || "",
+                jobRefs: [jobRef],
+                reason: staff ? `Chosen by staff on ${jobRef}` : `Same name on ${jobRef}`,
+                // wasOnJob: false when the link added the portal candidate to the job;
+                // the undo then takes them off it again.
+                autoLink: {
+                    kind: staff ? "staff" : "auto",
+                    jobId: String(jobId),
+                    clientDocumentId: String(clientDocumentId),
+                    jobRef,
+                    before,
+                    wasOnJob: Boolean(wasOnJob),
+                },
+            },
+        ],
+    };
+    if (row) await updateMatchRow(row.documentId, data);
+    else await createMatchRow({ candidateDocumentId, ...data });
 }
 
 // Portal jobs with a reference, with the documentIds of the candidates on them.

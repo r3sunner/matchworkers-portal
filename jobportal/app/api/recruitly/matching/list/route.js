@@ -1,15 +1,20 @@
 // GET /api/recruitly/matching/list/?status=pending&q=&page=1 – staff only.
 // R4 review screen rows: each existing portal candidate with its suggested
 // Recruitly match(es) and status. No Recruitly calls.
+// status=auto: candidates linked automatically by an import (same name on the
+// same job); they are listed there, not under "confirmed", and can be undone.
+// Links staff chose on the import screen stay under "confirmed" and carry
+// importLink so they can be undone there too.
 import { NextResponse } from "next/server";
 import { verifyStaffSession } from "@/lib/server/requireStaffSession";
 import { strapiRequest } from "@/lib/server/portalStrapi";
-import { MATCH_STATUS, allMatchRows } from "@/lib/server/recruitlyMatching";
+import { MATCH_STATUS, allMatchRows, autoLinkOf, importLinkOf } from "@/lib/server/recruitlyMatching";
 
 export const runtime = "nodejs";
 
 const PAGE_SIZE = 25;
-const STATUSES = Object.values(MATCH_STATUS);
+const AUTO = "auto";
+const STATUSES = [...Object.values(MATCH_STATUS), AUTO];
 
 async function candidatesByDocumentId(ids) {
     const map = new Map();
@@ -47,11 +52,26 @@ export async function GET(req) {
         for (const r of rows) {
             const c = candidates.get(r.candidateDocumentId);
             if (!c) continue; // candidate deleted since
-            counts[r.status] = (counts[r.status] || 0) + 1;
+            const auto = autoLinkOf(r);
+            const link = importLinkOf(r);
+            const shownStatus = auto ? AUTO : r.status;
+            counts[shownStatus] = (counts[shownStatus] || 0) + 1;
             joined.push({
                 matchDocumentId: r.documentId,
-                status: r.status,
-                suggestions: Array.isArray(r.suggestions) ? r.suggestions : [],
+                status: shownStatus,
+                // The record "as it was" (autoLink.before) stays on the server.
+                suggestions: (Array.isArray(r.suggestions) ? r.suggestions : []).map(({ autoLink: _kept, ...rest }) => rest),
+                // Any import link that can be undone (automatic or staff choice).
+                importLink: link
+                    ? {
+                          kind: auto ? "auto" : "staff",
+                          recruitlyId: link.recruitlyId,
+                          recruitlyName: link.name || "",
+                          jobRef: link.autoLink?.jobRef || "",
+                          jobId: link.autoLink?.jobId || "",
+                          clientDocumentId: link.autoLink?.clientDocumentId || "",
+                      }
+                    : null,
                 linkedCaNumber: r.linkedCaNumber || "",
                 decidedBy: r.decidedBy || "",
                 decidedAt: r.decidedAt || null,

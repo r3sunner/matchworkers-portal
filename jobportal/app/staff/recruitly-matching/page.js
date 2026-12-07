@@ -31,6 +31,8 @@ const TABS = [
     { key: "pending", label: "To review" },
     { key: "no_suggestion", label: "No suggestion" },
     { key: "confirmed", label: "Confirmed" },
+    // Linked by an import (same name on the same job); can be undone here.
+    { key: "auto", label: "Linked automatically" },
     { key: "rejected", label: "Rejected" },
 ];
 
@@ -115,7 +117,7 @@ export default function RecruitlyMatchingPage() {
 
     // Chosen suggestion per row (when there are several), keyed by matchDocumentId.
     const [choice, setChoice] = useState({});
-    // { kind: "confirm" | "reject" | "undo" | "ca", row, suggestion?, lookup? }
+    // { kind: "confirm" | "reject" | "undo" | "undoAuto" | "ca", row, suggestion?, lookup? }
     const [dialog, setDialog] = useState(null);
     const [saving, setSaving] = useState(false);
     const [dialogError, setDialogError] = useState("");
@@ -237,6 +239,34 @@ export default function RecruitlyMatchingPage() {
         }
     }
 
+    // "Not the same person" on an automatically linked candidate: the import route
+    // puts the portal record back as it was and imports the Recruitly one as new.
+    async function undoAutoLink() {
+        const row = dialog.row;
+        setSaving(true);
+        setDialogError("");
+        try {
+            const res = await postJson("/api/recruitly/import/", {
+                jobId: row.importLink.jobId,
+                clientDocumentId: row.importLink.clientDocumentId,
+                undoLink: { candidateId: row.importLink.recruitlyId, portalDocumentId: row.candidate.documentId },
+            });
+            const added = (res.results || []).find((r) => r.candidateId === row.importLink.recruitlyId);
+            const portalName = row.candidate.fullName;
+            setNotice(
+                added && (added.outcome === "created" || added.outcome === "updated")
+                    ? `${portalName} is back as before the import. ${added.name || row.importLink.recruitlyName} was added to ${row.importLink.jobRef} as a new candidate (${added.reference || "CA number"}).`
+                    : `${portalName} is back as before the import. ${row.importLink.recruitlyName} could not be added as a new candidate this time${added?.reason ? ` (${added.reason})` : ""}: import them again from the Recruitly Import screen and choose “Import as new candidate”.`
+            );
+            setDialog(null);
+            load();
+        } catch (error) {
+            setDialogError(error.message);
+        } finally {
+            setSaving(false);
+        }
+    }
+
     const counts = list?.counts || {};
     const rows = list?.rows || [];
     const nothingBuilt = list && Object.values(counts).every((n) => !n);
@@ -247,9 +277,10 @@ export default function RecruitlyMatchingPage() {
 
             <div className="w-full mx-auto p-4 space-y-5">
                 <p className="text-sm text-gray-600">
-                    Candidates who were in the portal before the Recruitly import are linked to their Recruitly record here. Nothing is
-                    linked automatically: check each suggestion, then confirm or reject it. A confirmed candidate shows their CA number;
-                    the old reference stays searchable.
+                    Candidates who were in the portal before the Recruitly import are linked to their Recruitly record here: check each
+                    suggestion, then confirm or reject it. A confirmed candidate shows their CA number; the old reference stays searchable.
+                    The only automatic links are made by an import when the same name is on the same job (one person on each side); they
+                    are listed under &quot;Linked automatically&quot; and can be undone there.
                 </p>
 
                 {/* ---------------- Suggestions ---------------- */}
@@ -352,7 +383,7 @@ export default function RecruitlyMatchingPage() {
                                     <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                                         <tr>
                                             <th className="px-4 py-3 font-semibold">Portal candidate</th>
-                                            <th className="px-4 py-3 font-semibold">{tab === "confirmed" ? "Linked to" : "Suggested Recruitly match"}</th>
+                                            <th className="px-4 py-3 font-semibold">{tab === "confirmed" || tab === "auto" ? "Linked to" : "Suggested Recruitly match"}</th>
                                             <th className="px-4 py-3 font-semibold text-right">Action</th>
                                         </tr>
                                     </thead>
@@ -371,7 +402,25 @@ export default function RecruitlyMatchingPage() {
                                                         </div>
                                                     </td>
                                                     <td className="px-4 py-3">
-                                                        {tab === "confirmed" ? (
+                                                        {tab === "auto" && row.importLink ? (
+                                                            <div className="text-gray-800">
+                                                                {row.importLink.recruitlyName || "Recruitly"} {row.linkedCaNumber ? `(${row.linkedCaNumber})` : ""}
+                                                                <div className="text-xs text-gray-500">
+                                                                    Same name on {row.importLink.jobRef || "the job"} · linked by an import
+                                                                    {row.decidedBy ? ` run by ${row.decidedBy}` : ""}
+                                                                    {row.decidedAt ? ` · ${formatDate(row.decidedAt)}` : ""}
+                                                                </div>
+                                                            </div>
+                                                        ) : tab === "confirmed" && row.importLink ? (
+                                                            <div className="text-gray-800">
+                                                                {row.importLink.recruitlyName || "Recruitly"} {row.linkedCaNumber ? `(${row.linkedCaNumber})` : ""}
+                                                                <div className="text-xs text-gray-500">
+                                                                    Chosen on the import screen for {row.importLink.jobRef || "the job"}
+                                                                    {row.decidedBy ? ` by ${row.decidedBy}` : ""}
+                                                                    {row.decidedAt ? ` · ${formatDate(row.decidedAt)}` : ""}
+                                                                </div>
+                                                            </div>
+                                                        ) : tab === "confirmed" ? (
                                                             <div className="text-gray-800">
                                                                 {row.linkedCaNumber || "Recruitly"}
                                                                 <div className="text-xs text-gray-500">
@@ -430,6 +479,11 @@ export default function RecruitlyMatchingPage() {
                                                                     {tab === "pending" ? "Reject" : "Not in Recruitly"}
                                                                 </button>
                                                             ) : null}
+                                                            {(tab === "auto" || tab === "confirmed") && row.importLink ? (
+                                                                <button type="button" onClick={() => openDialog({ kind: "undoAuto", row })} className={btnSecondary}>
+                                                                    Not the same person – undo link
+                                                                </button>
+                                                            ) : null}
                                                             {(tab === "confirmed" && !row.note) || tab === "rejected" ? (
                                                                 <button type="button" onClick={() => openDialog({ kind: "undo", row })} className={btnSecondary}>
                                                                     Undo
@@ -479,7 +533,9 @@ export default function RecruitlyMatchingPage() {
                               ? "Link by CA number"
                               : dialog.kind === "reject"
                                 ? "Not the same person"
-                                : "Undo"
+                                : dialog.kind === "undoAuto"
+                                  ? "Not the same person – undo link"
+                                  : "Undo"
                     }
                     busy={saving}
                     onClose={() => setDialog(null)}
@@ -562,6 +618,17 @@ export default function RecruitlyMatchingPage() {
                             </p>
                         ) : null}
 
+                        {dialog.kind === "undoAuto" ? (
+                            <p className="text-gray-600">
+                                Only if this portal candidate is <span className="font-semibold">not the same person</span> as{" "}
+                                <span className="font-semibold">{dialog.row.importLink?.recruitlyName}</span>
+                                {dialog.row.linkedCaNumber ? ` (${dialog.row.linkedCaNumber})` : ""} in Recruitly. The portal candidate is put back as
+                                it was before the import (details, CV, photo, reference {dialog.row.candidate.previousReference || "as before"}), and{" "}
+                                {dialog.row.importLink?.recruitlyName} is added to {dialog.row.importLink?.jobRef} as a new candidate. Nothing changes in
+                                Recruitly.
+                            </p>
+                        ) : null}
+
                         <ErrorBox message={dialogError} />
                     </div>
 
@@ -587,6 +654,11 @@ export default function RecruitlyMatchingPage() {
                         {dialog.kind === "reject" ? (
                             <button type="button" disabled={saving} onClick={() => decide("reject")} className={btnPrimary}>
                                 {saving ? "Saving…" : dialog.row.suggestions.length ? "Reject" : "Not in Recruitly"}
+                            </button>
+                        ) : null}
+                        {dialog.kind === "undoAuto" ? (
+                            <button type="button" disabled={saving} onClick={undoAutoLink} className={btnPrimary}>
+                                {saving ? "Undoing…" : "Yes, different person – undo"}
                             </button>
                         ) : null}
                         {dialog.kind === "undo" ? (

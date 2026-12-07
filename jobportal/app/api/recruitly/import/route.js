@@ -1,6 +1,14 @@
 // POST /api/recruitly/import/ – staff only (server-checked session).
 // Imports ticked candidates from one Recruitly job into the portal (R1, R4).
 // Body: { "jobId": "<Recruitly job id>", "candidateIds": ["<Recruitly candidate id>", ...] }
+// Undo of an automatic link ("Not the same person" on the import result or on
+// the Match Candidates screen, "Linked automatically"):
+//   { jobId, clientDocumentId, undoLink: { candidateId, portalDocumentId } }
+//   puts the portal candidate back as it was before the import (details, files,
+//   reference; link removed) and imports the Recruitly candidate as a new one.
+//   The record "as it was" is read from the candidate's review row (saved at
+//   the import); the copy the import result holds is used only if that row
+//   could not be saved.
 //
 // Rules:
 // - Recruitly is only read (GET). The portal is the only thing written.
@@ -10,7 +18,9 @@
 //   number, login email or mobile and updated. Anything uncertain (same or
 //   similar name only – word order, accents, a middle name –, several matches,
 //   already linked to another Recruitly record) is NOT created and is returned
-//   as "review".
+//   as "review". One exception (Matchworkers, 5 Dec 2026): the same name on the
+//   same job, unique on both sides and not linked yet, is linked automatically
+//   (sameJobNameMatch) and shown as "linked automatically" in the result.
 // - The portal job is the one linked to the Recruitly job (staff link it, or
 //   create a new one, in step 4 before candidates are shown; never matched by
 //   JB number: the portal's numbers are its own). Not linked: created on the
@@ -35,10 +45,23 @@ import {
 } from "@/lib/server/recruitly";
 import { ACTION, mapPipelineEntry, placementStatusFor } from "@/lib/server/recruitlyStages";
 import { loadStageLookup } from "@/lib/server/recruitlyStageMap";
-import { PortalStrapiError, strapiFetchAll, strapiRequest } from "@/lib/server/portalStrapi";
-import { syncCandidateFiles } from "@/lib/server/recruitlyFiles";
+import { PortalStrapiError, strapiDeleteFile, strapiFetchAll, strapiRequest } from "@/lib/server/portalStrapi";
+import { RECRUITLY_FILE_TAG, syncCandidateFiles } from "@/lib/server/recruitlyFiles";
 import { normalizeEmail, phoneDigits, referenceChange, samePhone, toPortalCandidate } from "@/lib/server/recruitlyImportMapping";
-import { namesLookAlike } from "@/lib/server/recruitlyMatching";
+import {
+    AUTO_LINK_NOTE,
+    MATCH_STATUS,
+    UNDO_FIELDS,
+    UNDO_FILES,
+    autoLinkOf,
+    cleanUndoSnapshot,
+    importLinkOf,
+    matchRowsFor,
+    namesLookAlike,
+    recordAutoLink,
+    sameJobNameMatch,
+    updateMatchRow,
+} from "@/lib/server/recruitlyMatching";
 import {
     JobImportError,
     documentIdsForRecruitlyIds,
@@ -67,14 +90,42 @@ const STAGE_LABEL = {
 };
 const MAX_PER_IMPORT = 50;
 
-const CANDIDATE_FIELDS = ["documentId", "fullName", "recruitlyId", "caNumber", "mobile", "referenceNumber", "previousReference"];
+const CANDIDATE_FIELDS = ["documentId", "fullName", "recruitlyId", "caNumber", "mobile", "referenceNumber", "previousReference", "nationalityList"];
 
 function summaryOf(c) {
     return {
         documentId: c?.documentId || null,
         fullName: c?.fullName || "",
         reference: c?.caNumber || c?.referenceNumber || "",
+        nationality: c?.nationalityList || "",
     };
+}
+
+// Review list: the portal jobs each possible match is on (one request for all).
+// Returns Map(candidate documentId → ["JB-1311", ...]).
+async function jobsOfCandidates(documentIds) {
+    const ids = [...new Set(documentIds.filter(Boolean))];
+    const out = new Map();
+    for (let i = 0; i < ids.length; i += 50) {
+        const part = ids.slice(i, i + 50);
+        const jobs = await strapiFetchAll("/jobs", {
+            filters: { assignCandidatesToJob: { candidate: { documentId: { $in: part } } } },
+            fields: ["documentId", "referenceNo", "title"],
+            populate: { assignCandidatesToJob: { populate: { candidate: { fields: ["documentId"] } } } },
+        });
+        for (const job of jobs) {
+            const label = String(job?.referenceNo || job?.title || "").trim();
+            if (!label) continue;
+            for (const item of job.assignCandidatesToJob || []) {
+                const id = item?.candidate?.documentId;
+                if (!id || !part.includes(id)) continue;
+                const list = out.get(id) || [];
+                if (!list.includes(label)) list.push(label);
+                out.set(id, list);
+            }
+        }
+    }
+    return out;
 }
 
 async function findCandidates(filters) {
@@ -90,12 +141,59 @@ async function findCandidates(filters) {
     return Array.isArray(json?.data) ? json.data : [];
 }
 
+// Recruitly profile + file list read by an import, kept for an hour in this
+// server process. Used only when staff decide a review row (Same person – link,
+// Link selected, Import as new, undo), so linking hundreds of rows does not read
+// every profile from Recruitly again (30 requests a minute, 10,000 a day shared
+// with Matchworkers' other uses). A normal import always reads fresh.
+const PROFILE_TTL_MS = 60 * 60 * 1000;
+const PROFILE_CACHE_MAX = 5000;
+const recentProfiles = (globalThis.__recruitlyRecentProfiles ??= new Map());
+
+function rememberProfile(candidateId, read) {
+    recentProfiles.delete(candidateId);
+    recentProfiles.set(candidateId, { ...read, at: Date.now() });
+    while (recentProfiles.size > PROFILE_CACHE_MAX) recentProfiles.delete(recentProfiles.keys().next().value);
+}
+
+function recentProfile(candidateId) {
+    const hit = recentProfiles.get(candidateId);
+    if (!hit) return null;
+    if (Date.now() - hit.at > PROFILE_TTL_MS) {
+        recentProfiles.delete(candidateId);
+        return null;
+    }
+    return { profile: hit.profile, files: hit.files };
+}
+
+// Automatic link → undo: the record before the import (see cleanUndoSnapshot).
+async function loadForUndo(documentId) {
+    const json = await strapiRequest(`/candidates/${encodeURIComponent(documentId)}`, {
+        query: {
+            status: "published",
+            fields: UNDO_FIELDS,
+            populate: { CV: { fields: ["id", "caption"] }, profileImage: { fields: ["id", "caption"] }, job_roles: { fields: ["documentId"] } },
+        },
+    });
+    return json?.data || null;
+}
+
+async function undoSnapshot(documentId) {
+    const c = await loadForUndo(documentId);
+    if (!c) return null;
+    const before = {};
+    for (const k of UNDO_FIELDS) before[k] = c[k] ?? null;
+    for (const k of UNDO_FILES) before[k] = c[k]?.id ?? null;
+    before.job_roles = (c.job_roles || []).map((r) => r?.documentId).filter(Boolean);
+    return before;
+}
+
 // All portal candidates' names, read once per import request and only when a
 // candidate is not found by Recruitly ID, CA number, email or mobile.
 function portalNameList() {
     let rows = null;
     return async () => {
-        if (!rows) rows = strapiFetchAll("/candidates", { fields: ["documentId", "fullName", "caNumber", "referenceNumber"] });
+        if (!rows) rows = strapiFetchAll("/candidates", { fields: ["documentId", "fullName", "caNumber", "referenceNumber", "nationalityList"] });
         return rows;
     };
 }
@@ -104,7 +202,9 @@ function portalNameList() {
 // allowNew: staff confirmed on the review list that this is a different person
 // from the similar-named portal candidate ("Import as new candidate"). Only the
 // name check is skipped; Recruitly ID, CA number, email and mobile still match.
-async function findExisting(data, { email, mobile, loadPortalNames, allowNew = false }) {
+// sameJob: { jobCandidates, entries, jobRef } for the automatic link by name on
+// the same job (sameJobNameMatch).
+async function findExisting(data, { email, mobile, loadPortalNames, allowNew = false, sameJob = null }) {
     const steps = [];
     if (data.recruitlyId) steps.push({ by: "Recruitly ID", filters: { recruitlyId: { $eq: data.recruitlyId } } });
     if (data.caNumber) steps.push({ by: "CA number", filters: { caNumber: { $eq: data.caNumber } } });
@@ -145,8 +245,26 @@ async function findExisting(data, { email, mobile, loadPortalNames, allowNew = f
         return { kind: "match", candidate: found, by: step.by };
     }
 
-    // Same or similar name only (word order, accents, a middle name): never linked
-    // automatically, never created; staff decide on the review list.
+    // Same name on the same job, unique on both sides, not linked yet: linked
+    // automatically (Matchworkers, 5 Dec 2026). Re-read so the check uses the
+    // record as it is now.
+    if (data.fullName && sameJob && !allowNew) {
+        const portal = sameJobNameMatch({
+            fullName: data.fullName,
+            recruitlyId: data.recruitlyId,
+            jobCandidates: sameJob.jobCandidates,
+            entries: sameJob.entries,
+        });
+        if (portal) {
+            const [found] = await findCandidates({ documentId: { $eq: portal.documentId } });
+            if (found && !found.recruitlyId && !found.caNumber) {
+                return { kind: "match", candidate: found, by: `same name on ${sameJob.jobRef}`, autoLinked: true };
+            }
+        }
+    }
+
+    // Same or similar name only (word order, accents, a middle name), anywhere
+    // else: never linked automatically, never created; staff decide on the review list.
     if (data.fullName && loadPortalNames && !allowNew) {
         const alike = (await loadPortalNames()).filter((c) => namesLookAlike(c?.fullName, data.fullName));
         if (alike.length > 0) {
@@ -189,7 +307,7 @@ async function chosenMatch(portalDocumentId, data) {
             possible: others.map(summaryOf),
         };
     }
-    return { kind: "match", candidate: chosen, by: "staff choice (same person)" };
+    return { kind: "match", candidate: chosen, by: "staff choice (same person)", undoable: true };
 }
 
 async function findJobRole(title, cache) {
@@ -224,7 +342,7 @@ async function saveCandidate(existing, data) {
     return { documentId: json?.data?.documentId || null, id: json?.data?.id ?? null };
 }
 
-async function importOne({ candidateId, entry, mapped, profile, roleCache, counter, loadPortalNames, allowNew = false, linkTo = "" }) {
+async function importOne({ candidateId, entry, mapped, profile, roleCache, counter, loadPortalNames, allowNew = false, linkTo = "", sameJob = null }) {
     const base = { candidateId, name: entry?.candidateName || "", reference: "", notes: [] };
 
     if (!profile) return { ...base, outcome: "skipped", reason: "Not found in Recruitly" };
@@ -239,17 +357,32 @@ async function importOne({ candidateId, entry, mapped, profile, roleCache, count
 
     const match = linkTo
         ? await chosenMatch(linkTo, data)
-        : await findExisting(data, { email: normalizeEmail(source.email), mobile: source.mobile, loadPortalNames, allowNew });
+        : await findExisting(data, { email: normalizeEmail(source.email), mobile: source.mobile, loadPortalNames, allowNew, sameJob });
     if (match.kind === "review") {
-        // nameOnly: the screen offers "Import as new candidate" for this row.
-        return { ...base, outcome: "review", reason: match.reason, possibleMatches: match.possible, nameOnly: Boolean(match.nameOnly) };
+        // nameOnly: the screen offers "Same person – link" / "Import as new candidate".
+        // Recruitly nationality: shown next to the portal candidate's to compare.
+        return {
+            ...base,
+            outcome: "review",
+            reason: match.reason,
+            possibleMatches: match.possible,
+            nameOnly: Boolean(match.nameOnly),
+            nationality: data.nationalityList || "",
+        };
     }
+    // Shown on the result row as "Linked automatically to …" with the undo button.
+    if (match.autoLinked) base.autoLinked = true;
 
     const roleId = await findJobRole(source.jobTitle, roleCache);
     if (roleId) data.job_roles = { connect: [roleId] };
     else if (source.jobTitle) base.notes.push(`Job role "${source.jobTitle}" not found in the portal; left blank`);
 
     const existing = match.kind === "match" ? match.candidate : null;
+    // Automatic or staff-chosen link: the record as it was, for "Not the same person"
+    // (undo). Only when this links them now: a candidate already linked to this
+    // Recruitly person (e.g. the same link sent twice) keeps the first copy.
+    const linkingNow = match.autoLinked || (match.undoable && !String(existing?.recruitlyId || "").trim());
+    const undo = linkingNow ? await undoSnapshot(existing.documentId) : null;
 
     // R4: the CA number becomes the reference shown everywhere; the old one is kept.
     const reference = referenceChange(existing, data.caNumber);
@@ -277,6 +410,7 @@ async function importOne({ candidateId, entry, mapped, profile, roleCache, count
         portalDocumentId: saved.documentId,
         portalId: saved.id,
         portalStage: mapped.portalStage,
+        ...(undo ? { undo: { portalDocumentId: existing.documentId, portalName: existing.fullName || "", before: undo } } : {}),
     };
 }
 
@@ -288,10 +422,167 @@ export async function POST(req) {
 
     const body = await req.json().catch(() => null);
     // Imports for the same Recruitly job run one after another (see withJobQueue).
-    return withJobQueue(`recruitly-job:${String(body?.jobId || "")}`, () => importRequest(session, body));
+    return withJobQueue(`recruitly-job:${String(body?.jobId || "")}`, () =>
+        body?.undoLink ? undoAutoLink(session, body) : importRequest(session, body)
+    );
 }
 
-async function importRequest(session, body) {
+// "Not the same person" on an automatically linked row: the portal candidate is
+// put back as it was (link removed, old reference, details, CV / photo), the
+// Recruitly copies of the files attached to it are deleted, and the Recruitly
+// candidate is imported as a new candidate (so a later import finds it by
+// Recruitly ID and never links the two again).
+async function undoAutoLink(session, body) {
+    const candidateId = String(body?.undoLink?.candidateId || "");
+    const portalDocumentId = String(body?.undoLink?.portalDocumentId || "");
+    // The job and client are checked before anything changes: the Recruitly
+    // candidate must be imported as new right after the record is put back.
+    if (
+        !ID_PATTERN.test(candidateId) ||
+        !ID_PATTERN.test(portalDocumentId) ||
+        !ID_PATTERN.test(String(body?.jobId || "")) ||
+        !ID_PATTERN.test(String(body?.clientDocumentId || ""))
+    ) {
+        return NextResponse.json({ ok: false, error: "Invalid request." }, { status: 400 });
+    }
+    const by = session.user?.email || "staff";
+
+    // Already undone (or linked to someone else since): say so, change nothing.
+    try {
+        const now = await loadForUndo(portalDocumentId);
+        if (!now) return NextResponse.json({ ok: false, error: "The portal candidate no longer exists." }, { status: 404 });
+        if (String(now.recruitlyId || "") !== candidateId) {
+            return NextResponse.json(
+                { ok: false, error: "This portal candidate is no longer linked to that Recruitly record (already undone?). Nothing was changed." },
+                { status: 409 }
+            );
+        }
+    } catch (error) {
+        console.error("[RECRUITLY_IMPORT] Undo: candidate not read:", error?.message);
+        return NextResponse.json({ ok: false, error: "The link could not be undone. Please try again." }, { status: 502 });
+    }
+
+    let data;
+    let matchRow = null;
+    let wasOnJob = true; // unknown (no review row) → never taken off the job
+    let recruitlyName = "";
+    let filesNotRestored = false;
+    try {
+        // The record as it was: from the review row saved at the import.
+        [matchRow] = await matchRowsFor([portalDocumentId]);
+        const auto = importLinkOf(matchRow);
+        if (auto) {
+            if (String(auto.recruitlyId) !== candidateId || String(auto.autoLink?.jobId || "") !== String(body.jobId)) {
+                return NextResponse.json({ ok: false, error: "This link belongs to another job or person. Reload the page." }, { status: 409 });
+            }
+            data = cleanUndoSnapshot(auto.autoLink?.before);
+            if (auto.autoLink?.wasOnJob === false) wasOnJob = false;
+            recruitlyName = auto.name || "";
+        } else {
+            data = cleanUndoSnapshot(body?.undoLink?.before);
+        }
+    } catch (error) {
+        console.error("[RECRUITLY_IMPORT] Undo: review row not read:", error?.message);
+        return NextResponse.json({ ok: false, error: "The link could not be undone. Please try again." }, { status: 502 });
+    }
+    if (!data) return NextResponse.json({ ok: false, error: "Nothing to undo. Reload the page." }, { status: 400 });
+
+    try {
+        const current = await loadForUndo(portalDocumentId);
+        if (!current) return NextResponse.json({ ok: false, error: "The portal candidate no longer exists." }, { status: 404 });
+        if (String(current.recruitlyId || "") !== candidateId) {
+            return NextResponse.json(
+                { ok: false, error: "This portal candidate is no longer linked to that Recruitly record. Nothing was changed." },
+                { status: 409 }
+            );
+        }
+
+        try {
+            await strapiRequest(`/candidates/${encodeURIComponent(portalDocumentId)}`, {
+                method: "PUT",
+                query: { status: "published" },
+                body: { data },
+            });
+        } catch (error) {
+            // e.g. the old CV was deleted meanwhile: put the details back without the files.
+            if (!(error instanceof PortalStrapiError)) throw error;
+            const withoutFiles = { ...data };
+            for (const k of UNDO_FILES) delete withoutFiles[k];
+            await strapiRequest(`/candidates/${encodeURIComponent(portalDocumentId)}`, {
+                method: "PUT",
+                query: { status: "published" },
+                body: { data: withoutFiles },
+            });
+            for (const k of UNDO_FILES) delete data[k];
+            filesNotRestored = true;
+        }
+        for (const k of UNDO_FILES) {
+            const file = current[k];
+            if (!filesNotRestored && file?.id && file.id !== data[k] && String(file.caption || "").startsWith(RECRUITLY_FILE_TAG)) {
+                await strapiDeleteFile(file.id).catch(() => {});
+            }
+        }
+        // Match Candidates screen: the row is open again (no suggestion), with a note.
+        const wasAutomatic = Boolean(autoLinkOf(matchRow));
+        const linkedByImport =
+            matchRow?.status === MATCH_STATUS.CONFIRMED &&
+            (importLinkOf(matchRow) || matchRow.note === "Linked by a Recruitly import" || String(matchRow.note || "").startsWith(AUTO_LINK_NOTE));
+        if (linkedByImport) {
+            try {
+                await updateMatchRow(matchRow.documentId, {
+                    status: MATCH_STATUS.NONE,
+                    suggestions: [],
+                    linkedRecruitlyId: null,
+                    linkedCaNumber: null,
+                    decidedBy: by,
+                    decidedAt: new Date().toISOString(),
+                    note: wasAutomatic ? "Automatic link undone (not the same person)" : "Link undone (not the same person)",
+                });
+            } catch (error) {
+                console.error("[RECRUITLY_IMPORT] Undo: match row not reopened:", error?.message);
+            }
+        }
+        console.log(`[RECRUITLY_IMPORT] ${by} undid link of ${candidateId} to ${portalDocumentId}`);
+    } catch (error) {
+        console.error("[RECRUITLY_IMPORT] Undo failed:", error?.message);
+        return NextResponse.json({ ok: false, error: "The link could not be undone. Please try again." }, { status: 502 });
+    }
+
+    const internal = { removeFromJob: wasOnJob ? [] : [portalDocumentId] };
+    const res = await importRequest(
+        session,
+        { jobId: body.jobId, clientDocumentId: body.clientDocumentId, candidateIds: [candidateId], newCandidateIds: [candidateId], freshPipeline: false },
+        internal
+    );
+    const json = await res.json();
+    const notes = ["Link undone: the portal candidate is back as it was"];
+    if (filesNotRestored) notes.push("Their old CV / photo could not be put back (the file no longer exists); the rest was");
+    if (internal.keptOnJob) notes.push("They stay on this job because it now has an offer letter or chats for them");
+    // The link is undone even if the Recruitly candidate could not be added as
+    // new this time: say so plainly instead of returning an error.
+    if (!res.ok || !json.ok) {
+        return NextResponse.json({
+            ok: true,
+            results: [
+                {
+                    candidateId,
+                    name: recruitlyName,
+                    outcome: "skipped",
+                    reason: `${notes[0]}, but the Recruitly candidate could not be added as a new candidate this time (${json.error || "error"}). Import them again and choose “Import as new candidate”.`,
+                    notes: notes.slice(1),
+                },
+            ],
+        });
+    }
+    for (const r of json.results || []) {
+        if (r.candidateId === candidateId) r.notes = [...notes, ...(r.notes || [])];
+    }
+    return NextResponse.json(json, { status: res.status });
+}
+
+// internal.removeFromJob (undo only, never from the browser): portal candidates
+// to take off the job because the undone link had added them to it.
+async function importRequest(session, body, internal = {}) {
     const jobId = String(body?.jobId || "");
     const clientDocumentId = String(body?.clientDocumentId || "");
     const candidateIds = Array.isArray(body?.candidateIds) ? [...new Set(body.candidateIds.map(String))] : [];
@@ -368,6 +659,11 @@ async function importRequest(session, body) {
         const stageLookup = await loadStageLookup({ counter });
         const roleCache = new Map();
         const loadPortalNames = portalNameList();
+        const sameJob = {
+            jobCandidates: (portalJob.assignCandidatesToJob || []).map((item) => item?.candidate).filter((c) => c?.documentId),
+            entries,
+            jobRef: portalJob.referenceNo || recruitlyJob.reference || "this job",
+        };
 
         // 1. Decide per candidate from the live pipeline and stage mapping.
         const eligible = [];
@@ -396,14 +692,20 @@ async function importRequest(session, body) {
         }
 
         // 2. Read the Recruitly profiles, 3 at a time (Recruitly is slow per call),
-        //    with each candidate's file list (R2) at the same time.
+        //    with each candidate's file list (R2) at the same time. A review-row
+        //    decision (link / import as new / undo) reuses what the import read
+        //    in the last hour: no Recruitly call (see recentProfiles).
         const profiles = await mapLimit(eligible, 3, async (item) => {
+            const reuse = linkTo[item.candidateId] || newCandidateIds.has(item.candidateId) ? recentProfile(item.candidateId) : null;
+            if (reuse) return reuse;
             const [profileRead, filesRead] = await Promise.allSettled([
                 getCandidate(item.candidateId, { counter }),
                 listCandidateFiles(item.candidateId, { counter }),
             ]);
             if (profileRead.status === "rejected") return { error: profileRead.reason };
-            return { profile: profileRead.value, files: filesRead.status === "fulfilled" ? filesRead.value : null };
+            const read = { profile: profileRead.value, files: filesRead.status === "fulfilled" ? filesRead.value : null };
+            if (read.profile && read.files) rememberProfile(item.candidateId, read);
+            return read;
         });
         const filesByCandidate = new Map(eligible.map((item, i) => [item.candidateId, profiles[i]?.files ?? null]));
 
@@ -425,6 +727,7 @@ async function importRequest(session, body) {
                         loadPortalNames,
                         allowNew: newCandidateIds.has(item.candidateId),
                         linkTo: linkTo[item.candidateId] || "",
+                        sameJob,
                     })
                 );
             } catch (error) {
@@ -436,6 +739,42 @@ async function importRequest(session, body) {
                     reason: error instanceof RecruitlyError ? "Recruitly request failed" : "Could not save in the portal",
                     notes: [],
                 });
+            }
+        }
+
+        // 3. (end) Automatic and staff-chosen links → kept on the Match Candidates
+        //    screen with the record as it was, so they can be undone after this
+        //    window is closed.
+        for (const r of results) {
+            if (!r.undo || r.outcome !== "updated") continue;
+            try {
+                await recordAutoLink({
+                    kind: r.autoLinked ? "auto" : "staff",
+                    wasOnJob: r.autoLinked || sameJob.jobCandidates.some((c) => c.documentId === r.portalDocumentId),
+                    candidateDocumentId: r.portalDocumentId,
+                    recruitlyId: r.candidateId,
+                    caNumber: r.reference,
+                    recruitlyName: r.name,
+                    jobRef: sameJob.jobRef,
+                    jobId,
+                    clientDocumentId,
+                    before: r.undo.before,
+                    by: session.user?.email || "staff",
+                });
+            } catch (error) {
+                console.error("[RECRUITLY_IMPORT] Link not recorded for undo:", r.candidateId, error?.message);
+                r.notes.push("Not listed on the Match Candidates screen (could not be saved); undo it here if needed.");
+            }
+        }
+
+        // 3a. Review rows: the portal jobs each possible match is on, to compare.
+        const reviewRows = results.filter((r) => r.outcome === "review" && r.possibleMatches?.length);
+        if (reviewRows.length) {
+            try {
+                const jobsById = await jobsOfCandidates(reviewRows.flatMap((r) => r.possibleMatches.map((m) => m.documentId)));
+                for (const r of reviewRows) for (const m of r.possibleMatches) m.jobs = jobsById.get(m.documentId) || [];
+            } catch (error) {
+                console.error("[RECRUITLY_IMPORT] Review jobs failed:", error?.message);
             }
         }
 
@@ -490,6 +829,19 @@ async function importRequest(session, body) {
             removeDocIds.add(docId);
             reasonByDocId.set(docId, removeReasons.get(String(recruitlyId)));
         }
+        // Undo: the link had added this portal candidate to the job; take them off
+        // again, unless the job now holds an offer letter or chats for them.
+        for (const docId of internal.removeFromJob || []) {
+            const item = (portalJob.assignCandidatesToJob || []).find((it) => it?.candidate?.documentId === docId);
+            if (!item || upsertDocIds.has(docId)) continue;
+            const chats = item.pipline_chats?.data ?? item.pipline_chats ?? [];
+            if (item.offerLetter?.id || item.offerLetter?.data || (Array.isArray(chats) && chats.length)) {
+                internal.keptOnJob = true;
+                continue;
+            }
+            removeDocIds.add(docId);
+            reasonByDocId.set(docId, "the undone link had added them; they were not on this job before");
+        }
 
         pipelineChange = mergePipeline(portalJob.assignCandidatesToJob || [], upserts, removeDocIds);
         const pipelineChanged = pipelineChange.added.length || pipelineChange.changed.length || pipelineChange.removed.length;
@@ -543,10 +895,11 @@ async function importRequest(session, body) {
         skipped: count("skipped"),
         failed: count("failed"),
         removed: count("removed"),
+        autoLinked: results.filter((r) => r.autoLinked).length,
     };
 
     console.log(
-        `[RECRUITLY_IMPORT] ${session.user?.email || "staff"} job ${jobId}: created ${summary.created}, updated ${summary.updated}, review ${summary.review}, skipped ${summary.skipped}, failed ${summary.failed}, removed ${summary.removed}, portal job ${portalJob?.referenceNo || "-"}${jobCreated ? " (created)" : ""}, Recruitly calls ${counter.calls}`
+        `[RECRUITLY_IMPORT] ${session.user?.email || "staff"} job ${jobId}: created ${summary.created}, updated ${summary.updated} (auto-linked ${summary.autoLinked}), review ${summary.review}, skipped ${summary.skipped}, failed ${summary.failed}, removed ${summary.removed}, portal job ${portalJob?.referenceNo || "-"}${jobCreated ? " (created)" : ""}, Recruitly calls ${counter.calls}`
     );
 
     const publicResults = results.map(({ portalId: _internal, ...rest }) => rest);
