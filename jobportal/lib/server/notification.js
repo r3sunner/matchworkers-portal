@@ -1,6 +1,7 @@
 import qs from "qs";
 import { Resend } from "resend";
 import { getSession } from "@/lib/auth";
+import { portalFileLinksInText } from "@/lib/server/privateFiles";
 
 export const runtime = "nodejs";
 
@@ -458,7 +459,8 @@ export async function CreateNotification({ title, details, email = false } = {})
         }
 
         let finalTitle = text(title);
-        const finalDetails = text(details);
+        // Private documents: no signed (expiring) file links in saved or emailed text.
+        const finalDetails = portalFileLinksInText(text(details));
 
         if (clientRole && !finalTitle.toLowerCase().startsWith("client update:")) {
             finalTitle = `Client Update: ${finalTitle}`;

@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import Link from "next/link";
 import Image from "next/image";
@@ -197,7 +198,7 @@ function ProfileAvatar({ src, alt, size, className }) {
             key={src}
             loader={passthroughImageLoader}
             unoptimized
-            src={src}
+            src={fileLink(src)}
             alt={alt || "User"}
             width={size}
             height={size}

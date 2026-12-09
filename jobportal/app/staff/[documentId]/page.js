@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -230,7 +231,7 @@ export default function StaffEditPage() {
                                     <div className="mt-4 rounded-2xl border border-gray-200 bg-gray-50 p-3">
                                         {imagePreview ? (
                                             <img
-                                                src={imagePreview}
+                                                src={fileLink(imagePreview)}
                                                 alt="staff"
                                                 className="w-full h-auto object-cover rounded-2xl border border-gray-200 bg-white"
                                             />

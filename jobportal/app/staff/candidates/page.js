@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import useAuthClient from "@/lib/useAuthClient";
 import Link from "next/link";
@@ -35,7 +36,7 @@ function passthroughImageLoader({ src }) {
 
 function SafeImage({ src, alt, width, height, className }) {
     const [failed, setFailed] = useState(false);
-    const resolvedSrc = failed ? DEFAULT_AVATAR : safeImgSrc(src);
+    const resolvedSrc = failed ? DEFAULT_AVATAR : safeImgSrc(fileLink(src));
 
     return (
         <Image
@@ -1691,7 +1692,7 @@ export default function CandidatesPage() {
                                                 <div className="text-base text-gray-800">Passport</div>
                                                 {detail?.existingMedia?.passport?.url ? (
                                                     <a
-                                                        href={detail.existingMedia.passport.url}
+                                                        href={fileLink(detail.existingMedia.passport.url)}
                                                         target="_blank"
                                                         rel="noreferrer"
                                                         className="text-sm rounded-lg bg-gray-900 text-white px-3 py-2 hover:opacity-90"
@@ -1761,7 +1762,7 @@ export default function CandidatesPage() {
 
                                                     {d.existingUrl ? (
                                                         <a
-                                                            href={d.existingUrl}
+                                                            href={fileLink(d.existingUrl)}
                                                             target="_blank"
                                                             rel="noreferrer"
                                                             className="w-full sm:w-auto text-center rounded-lg bg-blue-600 text-white px-3 py-2 text-sm hover:opacity-90"
@@ -1783,7 +1784,7 @@ export default function CandidatesPage() {
                                         <div className="flex items-center justify-between gap-2">
                                             <div className="text-sm text-gray-800">CV Preview </div>
                                             {detail?.existingMedia?.CV?.url ? (
-                                                <a href={detail.existingMedia.CV.url} target="_blank" rel="noreferrer" className="text-sm text-blue-600 hover:underline">
+                                                <a href={fileLink(detail.existingMedia.CV.url)} target="_blank" rel="noreferrer" className="text-sm text-blue-600 hover:underline">
                                                     Open / Download
                                                 </a>
                                             ) : (

@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useForm, Controller } from "react-hook-form";
@@ -447,7 +448,7 @@ export default function StaffProfilePage() {
 
 
                                             <img
-                                                src={previewSrc}
+                                                src={fileLink(previewSrc)}
                                                 alt="Profile preview"
                                                 className="w-44 h-44 object-cover rounded-2xl border border-gray-200 bg-white"
                                                 onError={(e) => {

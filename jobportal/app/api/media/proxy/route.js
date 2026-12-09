@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { verifyLoginSession } from "@/lib/server/requireStaffSession";
+import { freshFileUrl } from "@/lib/server/privateFiles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -105,9 +107,22 @@ function copyHeader(targetHeaders, sourceHeaders, name) {
 
 export async function GET(req) {
     try {
+        // Private documents: files open only for a logged-in portal user,
+        // checked with Strapi (not the editable user cookie).
+        const session = await verifyLoginSession();
+
+        if (!session.ok) {
+            return NextResponse.json(
+                { error: session.status === 401 ? "Please log in to open this file." : session.error },
+                { status: session.status }
+            );
+        }
+
         const { searchParams } = new URL(req.url);
         const inputUrl = searchParams.get("url");
-        const fileUrl = normalizeFileUrl(inputUrl);
+        const givenUrl = normalizeFileUrl(inputUrl);
+        // A fresh signed link each time, so a page left open still works.
+        const fileUrl = givenUrl ? normalizeFileUrl(await freshFileUrl(givenUrl.toString())) : null;
 
         if (!fileUrl) {
             return NextResponse.json(
@@ -141,7 +156,6 @@ export async function GET(req) {
                 {
                     error: "Failed to load file",
                     status: upstream.status,
-                    fileUrl: fileUrl.toString(),
                 },
                 { status: upstream.status }
             );
@@ -167,8 +181,18 @@ export async function GET(req) {
                 : upstream.headers.get("content-type") ||
                 "application/octet-stream"
         );
-        headers.set("Content-Disposition", "inline");
-        headers.set("Cache-Control", "private, no-store, max-age=0");
+        const fileName = decodeURIComponent(finalUpstreamUrl.pathname.split("/").pop() || "file")
+            .replace(/[^\w.\-]+/g, "_")
+            .slice(0, 120);
+        headers.set("Content-Disposition", `inline; filename="${fileName || "file"}"`);
+        // Photos and logos: the browser may keep them for 5 minutes (this
+        // browser only), so long candidate lists don't ask again on every
+        // redraw. Documents are never kept.
+        const isImage = /^image\//i.test(headers.get("Content-Type") || "");
+        headers.set(
+            "Cache-Control",
+            isImage ? "private, max-age=300" : "private, no-store, max-age=0"
+        );
         headers.set("X-Content-Type-Options", "nosniff");
 
         copyHeader(headers, upstream.headers, "accept-ranges");

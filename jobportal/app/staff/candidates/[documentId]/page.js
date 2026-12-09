@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -669,7 +670,7 @@ export default function EditCandidatePage() {
                                         <div className="text-sm text-gray-800 mb-2">Preview</div>
 
                                         <img
-                                            src={profilePreview}
+                                            src={fileLink(profilePreview)}
                                             className="h-40 w-40 rounded-2xl object-cover border border-gray-200 bg-white"
                                             alt=""
                                         />
@@ -1062,7 +1063,7 @@ export default function EditCandidatePage() {
 
                                             {existingMedia?.CV?.url && !(CV instanceof File) ? (
                                                 <a
-                                                    href={existingMedia.CV.url}
+                                                    href={fileLink(existingMedia.CV.url)}
                                                     target="_blank"
                                                     rel="noreferrer"
                                                     className="mt-2 inline-block text-xs text-red-700 hover:underline"
@@ -1092,7 +1093,7 @@ export default function EditCandidatePage() {
 
                                             {existingMedia?.passport?.url && !(passport instanceof File) ? (
                                                 <a
-                                                    href={existingMedia.passport.url}
+                                                    href={fileLink(existingMedia.passport.url)}
                                                     target="_blank"
                                                     rel="noreferrer"
                                                     className="mt-2 inline-block text-xs text-red-700 hover:underline"

@@ -1,5 +1,6 @@
 /* app/staff/candidates/[id]/edit/page.jsx  (Edit Candidate - FULL) */
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -699,7 +700,7 @@ export default function EditCandidatePage({ params }) {
                                                 aria-label="Profile"
                                                 className="h-16 w-16 rounded-2xl border border-gray-200 bg-white bg-cover bg-center"
                                                 style={{
-                                                    backgroundImage: `url("${String(existingProfileImageUrl).replace(/"/g, "%22")}")`,
+                                                    backgroundImage: `url("${String(fileLink(existingProfileImageUrl)).replace(/"/g, "%22")}")`,
                                                 }}
                                             />
                                             <a
@@ -938,7 +939,7 @@ export default function EditCandidatePage({ params }) {
                             <div className="rounded-2xl border border-gray-200 p-4 bg-gray-50">
                                 <div className="text-sm text-gray-800">Existing CV</div>
                                 {existingCvUrl ? (
-                                    <a className="text-sm text-blue-600 hover:underline" href={existingCvUrl} target="_blank" rel="noreferrer">
+                                    <a className="text-sm text-blue-600 hover:underline" href={fileLink(existingCvUrl)} target="_blank" rel="noreferrer">
                                         Open / Download
                                     </a>
                                 ) : (
@@ -949,7 +950,7 @@ export default function EditCandidatePage({ params }) {
                             <div className="rounded-2xl border border-gray-200 p-4 bg-gray-50">
                                 <div className="text-sm text-gray-800">Existing Passport</div>
                                 {existingPassportUrl ? (
-                                    <a className="text-sm text-blue-600 hover:underline" href={existingPassportUrl} target="_blank" rel="noreferrer">
+                                    <a className="text-sm text-blue-600 hover:underline" href={fileLink(existingPassportUrl)} target="_blank" rel="noreferrer">
                                         Open / Download
                                     </a>
                                 ) : (

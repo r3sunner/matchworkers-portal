@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
@@ -51,7 +52,7 @@ function clientDocumentIdFromUser(user) {
 const RESULT_PAGE_SIZE = 40;
 
 function getCandidateImage(candidate) {
-    return String(candidate?.profileImage?.url || "").trim();
+    return fileLink(candidate?.profileImage?.url);
 }
 
 function passthroughImageLoader({ src }) {
@@ -1204,7 +1205,7 @@ export default function SearchCandidatesPage() {
                                     <div className="text-sm font-semibold text-gray-800">CV</div>
                                     {selectedCandidate.cv?.url ? (
                                         <a
-                                            href={selectedCandidate.cv.url}
+                                            href={fileLink(selectedCandidate.cv.url)}
                                             target="_blank"
                                             rel="noreferrer"
                                             className="text-sm rounded-lg bg-gray-900 text-white px-3 py-2 hover:opacity-90"
@@ -1222,7 +1223,7 @@ export default function SearchCandidatesPage() {
                                     <div className="text-sm font-semibold text-gray-800">Passport</div>
                                     {selectedCandidate.passport?.url ? (
                                         <a
-                                            href={selectedCandidate.passport.url}
+                                            href={fileLink(selectedCandidate.passport.url)}
                                             target="_blank"
                                             rel="noreferrer"
                                             className="text-sm rounded-lg bg-gray-900 text-white px-3 py-2 hover:opacity-90"
@@ -1258,7 +1259,7 @@ export default function SearchCandidatesPage() {
                                             </div>
                                             {d.file?.url ? (
                                                 <a
-                                                    href={d.file.url}
+                                                    href={fileLink(d.file.url)}
                                                     target="_blank"
                                                     rel="noreferrer"
                                                     className="shrink-0 rounded-lg border border-gray-300 px-3 py-2 text-sm hover:bg-gray-50"

@@ -49,10 +49,10 @@ function getRoleFromUser(user) {
     );
 }
 
-// Server-checked staff session for the Recruitly import (and R7 later).
-// Ignores the editable jp_user cookie: the jp_token is verified with Strapi
-// /users/me, then the role is read on the server with the API token.
-export async function verifyStaffSession() {
+// Server-checked session for any logged-in portal user (staff, client or
+// candidate). Ignores the editable jp_user cookie: the jp_token is verified
+// with Strapi /users/me, then the role is read on the server with the API token.
+export async function verifyLoginSession() {
     const cookieStore = await cookies();
     const token = cookieStore.get(JWT_COOKIE_NAME)?.value || "";
     const strapiUrl = String(process.env.STRAPI_BASE_URL || "").replace(/\/+$/, "");
@@ -63,7 +63,7 @@ export async function verifyStaffSession() {
     if (!token) return unauthorized;
 
     if (!strapiUrl || !apiToken) {
-        console.error("[STAFF_SESSION] STRAPI_BASE_URL or STRAPI_TOKEN is not set.");
+        console.error("[SESSION] STRAPI_BASE_URL or STRAPI_TOKEN is not set.");
         return { ok: false, status: 500, error: "Server configuration error.", user: null, role: "" };
     }
 
@@ -90,7 +90,7 @@ export async function verifyStaffSession() {
         });
 
         if (!userRes.ok) {
-            console.error("[STAFF_SESSION] Role lookup failed:", userRes.status);
+            console.error("[SESSION] Role lookup failed:", userRes.status);
             return { ok: false, status: 500, error: "Could not check user role.", user: null, role: "" };
         }
 
@@ -98,15 +98,28 @@ export async function verifyStaffSession() {
         const role = normalizeRole(fullUser?.role?.name);
         const user = { id: me.id, documentId: me.documentId, email: me.email, username: me.username };
 
-        if (role !== "staff") {
+        if (!role) {
             return { ok: false, status: 403, error: "Forbidden", user, role };
         }
 
         return { ok: true, status: 200, error: "", user, role };
     } catch (error) {
-        console.error("[STAFF_SESSION] Check failed:", error?.name || "Error");
+        console.error("[SESSION] Check failed:", error?.name || "Error");
         return { ok: false, status: 500, error: "Could not check session.", user: null, role: "" };
     }
+}
+
+// Server-checked staff session for the Recruitly import (and R7 later).
+export async function verifyStaffSession() {
+    const session = await verifyLoginSession();
+
+    if (!session.ok) return session;
+
+    if (session.role !== "staff") {
+        return { ok: false, status: 403, error: "Forbidden", user: session.user, role: session.role };
+    }
+
+    return session;
 }
 
 export async function getStaffSession() {

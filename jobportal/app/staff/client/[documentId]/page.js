@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -431,7 +432,7 @@ export default function EditClientPage() {
                                             aria-label="Company logo preview"
                                             className="h-40 w-40 rounded-2xl border border-gray-200 bg-white bg-cover bg-center"
                                             style={{
-                                                backgroundImage: `url("${String(logoPreview).replace(/"/g, "%22")}")`,
+                                                backgroundImage: `url("${String(fileLink(logoPreview)).replace(/"/g, "%22")}")`,
                                             }}
                                         />
                                         {existingMedia?.logo?.url && !(logo instanceof File) ? (

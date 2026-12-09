@@ -5,6 +5,8 @@ import qs from "qs";
 import path from "path";
 import fs from "fs";
 import { CreateNotification } from "@/lib/server/notification";
+import { fileLink } from "@/lib/fileLink";
+import { portalBaseUrl, storedFileUrl } from "@/lib/server/privateFiles";
 
 /* ------------------------------------------------------------------ */
 /* Helpers */
@@ -241,6 +243,14 @@ function mapDocuments(candidate, STRAPI_BASE_URL) {
     });
 }
 
+// Private documents: the sheet links to the portal (login needed, never
+// expires), not to the storage address (signed links die after minutes).
+function portalFileLink(appBase, url) {
+    const stored = storedFileUrl(url);
+    if (!stored) return "";
+    return `${appBase}${fileLink(stored)}`;
+}
+
 function setHyperlinkCell(row, headerKey, value) {
     const cell = row.getCell(headerKey);
     const url = cleanString(value);
@@ -291,6 +301,8 @@ function safeDateFilename() {
 /* ------------------------------------------------------------------ */
 
 export async function POST(req) {
+    const APP_BASE = portalBaseUrl(new URL(req.url).origin);
+    const fileCell = (url) => portalFileLink(APP_BASE, url);
     const STRAPI_BASE_URL = process.env.STRAPI_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL;
     const RAW_TOKEN = String(process.env.STRAPI_TOKEN || process.env.API_TOKEN || "").trim();
 
@@ -585,31 +597,31 @@ export async function POST(req) {
                 jobRoles: roles.join(", "),
                 agentName: agent.companyName || agent.contactName || "",
 
-                profileImageUrl: profileImage.url || "",
-                cvUrl: cv.url || "",
-                passportUrl: passport.url || "",
+                profileImageUrl: fileCell(profileImage.url),
+                cvUrl: fileCell(cv.url),
+                passportUrl: fileCell(passport.url),
 
                 document1Name: docs?.[0]?.name || "",
                 document1Remarks: docs?.[0]?.remarks || "",
-                document1FileUrl: docs?.[0]?.fileUrl || "",
+                document1FileUrl: fileCell(docs?.[0]?.fileUrl),
 
                 document2Name: docs?.[1]?.name || "",
                 document2Remarks: docs?.[1]?.remarks || "",
-                document2FileUrl: docs?.[1]?.fileUrl || "",
+                document2FileUrl: fileCell(docs?.[1]?.fileUrl),
 
                 document3Name: docs?.[2]?.name || "",
                 document3Remarks: docs?.[2]?.remarks || "",
-                document3FileUrl: docs?.[2]?.fileUrl || "",
+                document3FileUrl: fileCell(docs?.[2]?.fileUrl),
             });
 
             setHyperlinkCell(row, "workingVideoLink", candidate?.workingVideoLink || "");
             setHyperlinkCell(row, "miScreeningVideoLink", candidate?.miScreeningVideoLink || "");
-            setHyperlinkCell(row, "profileImageUrl", profileImage.url || "");
-            setHyperlinkCell(row, "cvUrl", cv.url || "");
-            setHyperlinkCell(row, "passportUrl", passport.url || "");
-            setHyperlinkCell(row, "document1FileUrl", docs?.[0]?.fileUrl || "");
-            setHyperlinkCell(row, "document2FileUrl", docs?.[1]?.fileUrl || "");
-            setHyperlinkCell(row, "document3FileUrl", docs?.[2]?.fileUrl || "");
+            setHyperlinkCell(row, "profileImageUrl", fileCell(profileImage.url));
+            setHyperlinkCell(row, "cvUrl", fileCell(cv.url));
+            setHyperlinkCell(row, "passportUrl", fileCell(passport.url));
+            setHyperlinkCell(row, "document1FileUrl", fileCell(docs?.[0]?.fileUrl));
+            setHyperlinkCell(row, "document2FileUrl", fileCell(docs?.[1]?.fileUrl));
+            setHyperlinkCell(row, "document3FileUrl", fileCell(docs?.[2]?.fileUrl));
         });
 
         worksheet.eachRow((row) => {

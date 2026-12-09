@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -149,24 +150,6 @@ function proxyMediaUrl(url) {
     return `/api/media/proxy?url=${encodeURIComponent(s)}`;
 }
 
-function adminMediaUrl(url) {
-    const s = String(url || "").trim();
-    if (!s) return "";
-
-    const base = String(process.env.NEXT_PUBLIC_ADMIN_BASE_URL || "")
-        .trim()
-        .replace(/\/$/, "");
-
-    if (!base) return s;
-
-    try {
-        const u = new URL(s);
-        return `${base}${u.pathname}${u.search || ""}`;
-    } catch {
-        return `${base}${s.startsWith("/") ? "" : "/"}${s}`;
-    }
-}
-
 function withProcess(items, processKey) {
     return (Array.isArray(items) ? items : []).map((x) => ({
         ...x,
@@ -197,7 +180,7 @@ function CandidateAvatar({
     height = 48,
     className = "",
 }) {
-    const safeSrc = String(src || "").trim() || "/images/default-avatar.jpg";
+    const safeSrc = fileLink(src) || "/images/default-avatar.jpg";
 
     return (
         <Image
@@ -250,7 +233,7 @@ function CvPreview({ cvUrl }) {
                     CV Preview (PDF)
                 </div>
                 <a
-                    href={cvUrl}
+                    href={fileLink(cvUrl)}
                     target="_blank"
                     rel="noreferrer"
                     className="text-sm text-blue-600 hover:underline"
@@ -279,7 +262,7 @@ function CvPreview({ cvUrl }) {
                         </p>
                         <div className="mt-3">
                             <a
-                                href={cvUrl}
+                                href={fileLink(cvUrl)}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex rounded-lg bg-red-700 px-4 py-2 text-sm text-white hover:opacity-90"
@@ -307,7 +290,7 @@ function CvPreview({ cvUrl }) {
             <p className="mt-2 text-xs text-gray-500">
                 Tip: If preview doesn&apos;t load, click{" "}
                 <a
-                    href={cvUrl}
+                    href={fileLink(cvUrl)}
                     target="_blank"
                     rel="noreferrer"
                     className="font-medium text-blue-600 hover:underline"
@@ -571,7 +554,7 @@ function OfferLetterModal({
                             <div className="mt-3 flex flex-wrap gap-2">
                                 {offer?.url ? (
                                     <a
-                                        href={adminMediaUrl(offer.url)}
+                                        href={fileLink(offer.url)}
                                         target="_blank"
                                         rel="noreferrer"
                                         className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:opacity-90 sm:text-sm"
@@ -1917,7 +1900,7 @@ export default function JobCandidatesPage() {
                                     <div className="text-base text-gray-800">Passport</div>
                                     {candidateForPopup.passportUrl ? (
                                         <a
-                                            href={candidateForPopup.passportUrl}
+                                            href={fileLink(candidateForPopup.passportUrl)}
                                             target="_blank"
                                             rel="noreferrer"
                                             className="rounded-lg bg-gray-900 px-3 py-2 text-sm text-white hover:opacity-90"
@@ -1986,7 +1969,7 @@ export default function JobCandidatesPage() {
                                     <div className="flex gap-2">
                                         {candidateForPopup.offerLetter?.url ? (
                                             <a
-                                                href={adminMediaUrl(candidateForPopup.offerLetter.url)}
+                                                href={fileLink(candidateForPopup.offerLetter.url)}
                                                 target="_blank"
                                                 rel="noreferrer"
                                                 className="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white hover:opacity-90"
@@ -2029,7 +2012,7 @@ export default function JobCandidatesPage() {
 
                                         {d?.url ? (
                                             <a
-                                                href={d.url}
+                                                href={fileLink(d.url)}
                                                 target="_blank"
                                                 rel="noreferrer"
                                                 className="w-full rounded-lg bg-blue-600 px-3 py-2 text-center text-sm text-white hover:opacity-90 sm:w-auto"

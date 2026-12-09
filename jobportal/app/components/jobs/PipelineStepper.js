@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import React from "react";
 
@@ -90,7 +91,7 @@ export default function PipelineStepper({ status, candidate, hideShortlisted = f
                                     >
                                         {isActive ? (
                                             <img
-                                                src={candidate?.avatar || "/images/default-avatar.jpg"}
+                                                src={fileLink(candidate?.avatar) || "/images/default-avatar.jpg"}
                                                 onError={(e) => {
                                                     e.currentTarget.src = "/images/default-avatar.jpg";
                                                 }}

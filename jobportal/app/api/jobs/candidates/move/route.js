@@ -455,7 +455,7 @@ async function createOfferLetterNotification({
                 `Candidate Reference Number: ${candidateReference}.`,
                 `Pipeline Stage: ${stage}.`,
                 `Offer Letter Name: ${letterName}.`,
-                `Offer Letter URL:  ${process.env.NEXT_PUBLIC_ADMIN_BASE_URL}${letterUrl}`,
+                `Offer Letter URL: ${letterUrl}`,
             ].join("\n"),
             email: false,
         });

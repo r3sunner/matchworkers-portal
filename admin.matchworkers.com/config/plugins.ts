@@ -23,7 +23,10 @@ module.exports = ({ env }) => ({
 
           params: {
             Bucket: env('AWS_BUCKET'),
-            ACL: env('AWS_ACL', 'public-read'),
+            // Private files: Strapi hands out signed links that expire
+            // (AWS_SIGNED_URL_EXPIRES seconds, default 5 minutes).
+            ACL: env('AWS_ACL', 'private'),
+            signedUrlExpires: env.int('AWS_SIGNED_URL_EXPIRES', 300),
           },
         },
       },

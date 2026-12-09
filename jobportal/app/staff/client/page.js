@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -16,7 +17,7 @@ const DELETE_CONFIRM_TEXT = "permeability delete";
 const CLIENT_PAGE_SIZE = 15;
 
 function ClientLogo({ src, name, size = "small" }) {
-    const logoUrl = String(src || "").trim();
+    const logoUrl = fileLink(src);
     const label = String(name || "Client").trim() || "Client";
     const initials =
         label

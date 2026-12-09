@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
@@ -376,7 +377,7 @@ function PipelineUpdatePopupContent({
                         <div className="rounded-xl border border-gray-200 p-4">
                             <div className="flex items-center gap-3">
                                 <Image
-                                    src={candidate?.avatar || "/images/default-avatar.jpg"}
+                                    src={fileLink(candidate?.avatar) || "/images/default-avatar.jpg"}
                                     width={64}
                                     height={64}
                                     unoptimized
@@ -457,7 +458,7 @@ function PipelineUpdatePopupContent({
 
                                 {offerLetter?.url ? (
                                     <a
-                                        href={offerLetter.url}
+                                        href={fileLink(offerLetter.url)}
                                         target="_blank"
                                         rel="noreferrer"
                                         className="mb-3 inline-flex rounded-md bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:opacity-90"

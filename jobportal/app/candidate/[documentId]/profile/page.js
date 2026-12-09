@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -226,7 +227,7 @@ export default function CandidateProfilePage() {
                             <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-4">
                                 <div className="flex items-center gap-4">
                                     <img
-                                        src={safeImgSrc(profileImageUrl)}
+                                        src={safeImgSrc(fileLink(profileImageUrl))}
                                         alt={form.fullName || "Candidate"}
                                         className="h-28 w-28 rounded-full object-cover border border-gray-200 bg-white"
                                         onError={(e) => {
@@ -309,7 +310,7 @@ export default function CandidateProfilePage() {
 
                                         {existingMedia?.passport?.url ? (
                                             <a
-                                                href={existingMedia.passport.url}
+                                                href={fileLink(existingMedia.passport.url)}
                                                 target="_blank"
                                                 rel="noreferrer"
                                                 className="text-sm rounded-lg bg-gray-900 text-white px-3 py-2 hover:opacity-90"
@@ -390,7 +391,7 @@ export default function CandidateProfilePage() {
 
                                             {d.existingUrl ? (
                                                 <a
-                                                    href={d.existingUrl}
+                                                    href={fileLink(d.existingUrl)}
                                                     target="_blank"
                                                     rel="noreferrer"
                                                     className="w-full sm:w-auto text-center rounded-lg bg-blue-600 text-white px-3 py-2 text-sm hover:opacity-90"
@@ -415,7 +416,7 @@ export default function CandidateProfilePage() {
 
                                     {cvUrl ? (
                                         <a
-                                            href={cvUrl}
+                                            href={fileLink(cvUrl)}
                                             target="_blank"
                                             rel="noreferrer"
                                             className="text-sm text-blue-600 hover:underline"

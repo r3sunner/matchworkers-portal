@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import { Controller, useFieldArray } from "react-hook-form";
 import { useDropzone } from "react-dropzone";
@@ -79,7 +80,7 @@ function DropzoneMini({ value, onChange, error, existingUrl }) {
                 {existingUrl ? (
                     <div className="mt-2 text-xs">
                         <a
-                            href={existingUrl}
+                            href={fileLink(existingUrl)}
                             target="_blank"
                             rel="noreferrer"
                             className="text-red-600 hover:underline"

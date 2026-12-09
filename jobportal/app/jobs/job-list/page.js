@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import React, { useEffect, useState } from "react";
 import { ClipLoader } from "react-spinners";
@@ -213,7 +214,7 @@ function CandidatePopup({ popup, onClose }) {
                                 >
                                     <div className="flex items-center gap-3">
                                         <img
-                                            src={c.avatar || "/images/default-avatar.jpg"}
+                                            src={fileLink(c.avatar) || "/images/default-avatar.jpg"}
                                             alt={c.fullName || "Candidate"}
                                             onError={(e) => {
                                                 e.currentTarget.src = "/images/default-avatar.jpg";

@@ -1,4 +1,5 @@
 "use client";
+import { fileLink } from "@/lib/fileLink";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Controller, useFieldArray, useForm } from "react-hook-form";
@@ -529,7 +530,7 @@ export default function ClientProfilePage() {
                                 <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
                                     <div className="rounded-2xl border border-gray-200 bg-gray-50 p-3">
                                         <img
-                                            src={logoPreview}
+                                            src={fileLink(logoPreview)}
                                             alt="Company logo preview"
                                             className="h-44 w-44 rounded-2xl border border-gray-200 bg-white object-contain"
                                             onError={(event) => {
