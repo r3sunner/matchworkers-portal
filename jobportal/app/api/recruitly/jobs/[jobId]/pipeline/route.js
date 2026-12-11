@@ -14,6 +14,7 @@ import {
 } from "@/lib/server/recruitly";
 import { ACTION, mapPipelineEntry, placementStatusFor } from "@/lib/server/recruitlyStages";
 import { loadStageLookup } from "@/lib/server/recruitlyStageMap";
+import { recruitlyIdsOnPortalJob } from "@/lib/server/recruitlyJobImport";
 
 export const runtime = "nodejs";
 
@@ -36,6 +37,15 @@ export async function GET(req, { params }) {
         const placementList = await placementsForJob(active, jobId, { counter, fresh });
         const stageLookup = await loadStageLookup({ counter, fresh });
 
+        // Which candidates are already on the linked portal job (portal only, no
+        // Recruitly call). A failed lookup only hides the "Imported" status.
+        let onJob = null;
+        try {
+            onJob = await recruitlyIdsOnPortalJob(jobId);
+        } catch (error) {
+            console.error("[RECRUITLY_PIPELINE] Portal job lookup failed:", error?.status || error?.message);
+        }
+
         const entries = active.map((entry) => {
             const placementStatus = placementList
                 ? placementStatusFor(placementList.placements, entry?.candidateId, entry?.jobId || jobId)
@@ -53,6 +63,7 @@ export async function GET(req, { params }) {
                 action: mapped.action,
                 portalStage: mapped.portalStage,
                 reason: mapped.reason,
+                onPortalJob: onJob ? onJob.has(String(entry?.candidateId || "")) : false,
             };
         });
 
@@ -70,6 +81,7 @@ export async function GET(req, { params }) {
                 show: count(ACTION.SHOW),
                 hide: count(ACTION.HIDE),
                 remove: count(ACTION.REMOVE),
+                onPortalJob: entries.filter((e) => e.onPortalJob).length,
             },
             entries,
             recruitlyCalls: counter.calls,

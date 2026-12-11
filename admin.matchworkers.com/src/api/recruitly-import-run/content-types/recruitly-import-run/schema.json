@@ -1,0 +1,62 @@
+{
+  "kind": "collectionType",
+  "collectionName": "recruitly_import_runs",
+  "info": {
+    "singularName": "recruitly-import-run",
+    "pluralName": "recruitly-import-runs",
+    "displayName": "Recruitly Import Run",
+    "description": "One row per Recruitly import started from the portal. The portal server works through the candidates by itself (the browser only shows progress) and carries on after a restart. Written by the portal only; do not edit."
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "recruitlyJobId": {
+      "type": "string",
+      "required": true
+    },
+    "clientDocumentId": {
+      "type": "string",
+      "required": true
+    },
+    "candidateIds": {
+      "type": "json"
+    },
+    "position": {
+      "type": "integer",
+      "default": 0
+    },
+    "state": {
+      "type": "enumeration",
+      "enum": ["queued", "running", "done", "stopped", "failed"],
+      "default": "queued",
+      "required": true
+    },
+    "results": {
+      "type": "json"
+    },
+    "recruitlyCalls": {
+      "type": "integer",
+      "default": 0
+    },
+    "portalJobRef": {
+      "type": "string"
+    },
+    "startedBy": {
+      "type": "string"
+    },
+    "startedAt": {
+      "type": "datetime"
+    },
+    "finishedAt": {
+      "type": "datetime"
+    },
+    "heartbeatAt": {
+      "type": "datetime"
+    },
+    "lastError": {
+      "type": "text"
+    }
+  }
+}

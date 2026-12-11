@@ -65,6 +65,20 @@ function findJobByRecruitlyId(recruitlyJobId) {
     return findJobs({ recruitlyJobId: { $eq: String(recruitlyJobId) } });
 }
 
+// Recruitly IDs of the candidates already on the portal job linked to this
+// Recruitly job (import screen "Imported" status). null = no linked job yet.
+export async function recruitlyIdsOnPortalJob(recruitlyJobId, { find = findJobByRecruitlyId } = {}) {
+    const [job] = await find(recruitlyJobId);
+    if (!job) return null;
+    const ids = new Set();
+    for (const item of job.assignCandidatesToJob || []) {
+        const candidate = item?.candidate?.data ?? item?.candidate;
+        const id = String(candidate?.recruitlyId || "").trim();
+        if (id) ids.add(id);
+    }
+    return ids;
+}
+
 // Recruitly job (getJob().data) → portal job fields used when the portal creates it.
 export function portalJobFields(recruitlyJob, clientDocumentId) {
     const data = {

@@ -30,12 +30,109 @@ async function fetchJson(url, options) {
     return json;
 }
 
-// Candidates sent per import request (see runImport): 3 at a time, so their
-// Recruitly reads and file copies run in parallel and staff see "Importing 4–6
-// of 10…". Only the first request re-reads the job's pipeline.
+// Review rows linked per request by "Link selected" (bulkLink), 3 at a time.
 const IMPORT_BATCH = 3;
-// Above this, the dialog warns that a large import takes a while (30 calls/min).
+// Above this, the dialog says a large import takes a while (30 Recruitly calls a minute).
 const LARGE_IMPORT = 10;
+// The import runs on the server (POST /api/recruitly/import-runs/); the screen
+// only reads its progress, every RUN_POLL_MS while it is going.
+const RUN_POLL_MS = 4000;
+const RUN_ACTIVE = ["queued", "running"];
+
+function timeLeftText(seconds) {
+    if (seconds == null) return "";
+    const m = Math.max(1, Math.round(seconds / 60));
+    return m >= 60 ? `about ${Math.floor(m / 60)} h ${m % 60} min left` : `about ${m} min left`;
+}
+
+function timeText(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? "" : d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+// Progress of the server-side import for the chosen job (or its last result).
+function RunPanel({ run, onShowResult, onStop, stopping, onCarryOn, onRetryFailed }) {
+    if (!run) return null;
+    const active = RUN_ACTIVE.includes(run.state);
+    const pct = run.total ? Math.round((run.position / run.total) * 100) : 0;
+    if (active) {
+        return (
+            <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 font-medium">
+                        <ClipLoader size={14} color="#0369a1" />
+                        {run.state === "queued"
+                            ? `Import of ${run.total} candidates is waiting to start…`
+                            : run.total && run.position >= run.total
+                                ? `All ${run.total} done – trying the ones that failed once more…`
+                                : `Importing ${run.position} of ${run.total} candidates${run.etaSeconds != null ? ` – ${timeLeftText(run.etaSeconds)}` : "…"}`}
+                    </div>
+                    <button
+                        type="button"
+                        disabled={stopping}
+                        onClick={onStop}
+                        className="rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-xs font-medium text-sky-800 hover:bg-sky-100 disabled:opacity-50"
+                    >
+                        {stopping ? "Stopping…" : "Stop import"}
+                    </button>
+                </div>
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-sky-100">
+                    <div className="h-full rounded-full bg-sky-600 transition-all" style={{ width: `${pct}%` }} />
+                </div>
+                <p className="mt-2 text-xs text-sky-800">
+                    Started by {run.startedBy || "staff"} at {timeText(run.startedAt)}.
+                </p>
+            </div>
+        );
+    }
+    const label =
+        run.state === "done"
+            ? `Last import: ${run.total} candidates, finished ${timeText(run.finishedAt)}`
+            : run.state === "stopped"
+                ? run.settled === false
+                    ? `Stopping – finishing the candidates under way (${run.position} of ${run.total} so far)…`
+                    : `Last import stopped at ${run.position} of ${run.total} (${timeText(run.finishedAt)})`
+                : `Last import stopped at ${run.position} of ${run.total} because of a problem (${timeText(run.finishedAt)})`;
+    return (
+        <div className={cls(
+            "mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm",
+            run.state === "done" ? "border-gray-200 bg-gray-50 text-gray-700" : "border-amber-200 bg-amber-50 text-amber-900"
+        )}>
+            <span>{label} – by {run.startedBy || "staff"}.</span>
+            <div className="flex gap-2">
+                {run.failedIds?.length && onRetryFailed ? (
+                    <button
+                        type="button"
+                        onClick={onRetryFailed}
+                        title="Recruitly did not answer for these candidates (or their CV / photo), even after one more try"
+                        className="rounded-lg border border-red-700 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                    >
+                        Retry the {run.failedIds.length} failed
+                    </button>
+                ) : null}
+                {run.remainingIds?.length && run.settled !== false ? (
+                    <button
+                        type="button"
+                        onClick={onCarryOn}
+                        className="rounded-lg border border-red-700 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                    >
+                        Import the remaining {run.remainingIds.length}
+                    </button>
+                ) : null}
+                {run.results?.length ? (
+                    <button
+                        type="button"
+                        onClick={onShowResult}
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100"
+                    >
+                        Show result
+                    </button>
+                ) : null}
+            </div>
+        </div>
+    );
+}
 
 const STAGE_LABEL = {
     "Suggested Candidate": "Suggested",
@@ -982,9 +1079,20 @@ export default function RecruitlyImportPage() {
     const [pipelineError, setPipelineError] = useState("");
     const [selected, setSelected] = useState([]);
     const [importing, setImporting] = useState(false);
-    const [importProgress, setImportProgress] = useState(null); // { done, total }
+    // Server-side import of the chosen job: its latest run (progress / result).
+    const [run, setRun] = useState(null);
+    const [stoppingRun, setStoppingRun] = useState(false);
+    const runRequest = useRef(0);
+    const runPanelRef = useRef(null); // scrolled into view when an import starts
+    const watchingRun = useRef(""); // run started or watched here: its result opens when it ends
     const [importResult, setImportResult] = useState(null);
     const [importError, setImportError] = useState("");
+    // Status column: review rows of the job's last runs, candidates put on the
+    // portal job on this screen, the "Needs review" window and the list filter.
+    const [reviews, setReviews] = useState([]);
+    const [importedNow, setImportedNow] = useState(() => new Set());
+    const [reviewRow, setReviewRow] = useState(null);
+    const [statusFilter, setStatusFilter] = useState(""); // "" | "imported" | "review" | "notImported"
     // Join step: { loading, error, linked, options } and staff's choice ("" | "new" | portal job documentId).
     const [portalJobs, setPortalJobs] = useState({ loading: false, error: "", linked: null, options: [] });
     const [portalChoice, setPortalChoice] = useState("");
@@ -995,7 +1103,9 @@ export default function RecruitlyImportPage() {
     const [resolvingId, setResolvingId] = useState(""); // review row being linked / imported as new
     const resolvingRef = useRef(false); // blocks a second click before the screen updates
     const [bulkProgress, setBulkProgress] = useState(null); // { done, total, startedAt, leftMs } while "Link selected" runs
-    useLeaveGuard(importing || Boolean(bulkProgress) || Boolean(resolvingId));
+    // The import itself runs on the server, so leaving the page does not stop it.
+    useLeaveGuard(Boolean(bulkProgress) || Boolean(resolvingId));
+    const runActive = Boolean(run && RUN_ACTIVE.includes(run.state));
 
     const setupRequest = useRef(0);
     const jobsRequest = useRef(0);
@@ -1235,8 +1345,16 @@ export default function RecruitlyImportPage() {
 
     function selectJob(nextJobId) {
         setJobId(nextJobId);
+        runRequest.current += 1;
+        watchingRun.current = "";
+        setRun(null);
+        setReviews([]);
+        setImportedNow(new Set());
+        setReviewRow(null);
+        setStatusFilter("");
         loadPipeline(nextJobId);
         loadPortalJobs(nextJobId);
+        loadRun(nextJobId, { withReviews: true });
     }
 
     // Reload / Retry: loadPipeline clears the portal job step, so read it again too
@@ -1286,7 +1404,75 @@ export default function RecruitlyImportPage() {
             ),
         [pipeline]
     );
-    const importable = entries.filter((e) => e.action === "show");
+    // Status per candidate: on the portal job (when the list was read, or put
+    // there since on this screen / by the running import) → "imported"; else the
+    // latest run held them back → "review"; else not imported yet.
+    const reviewById = useMemo(() => new Map(reviews.map((r) => [String(r.candidateId), r])), [reviews]);
+    // Candidates each run puts on the job are remembered for as long as the
+    // job is open here (a later run, e.g. "Retry the N failed", has only its own).
+    useEffect(() => {
+        const done = (run?.results || [])
+            .filter((r) => r.outcome === "created" || r.outcome === "updated")
+            .map((r) => String(r.candidateId));
+        if (!done.length) return;
+        setImportedNow((prev) => (done.every((id) => prev.has(id)) ? prev : new Set([...prev, ...done])));
+    }, [run]);
+    const statusOf = useCallback(
+        (e) => {
+            const id = String(e.candidateId || "");
+            if (e.onPortalJob || importedNow.has(id)) return "imported";
+            if (reviewById.has(id)) return "review";
+            return "notImported";
+        },
+        [importedNow, reviewById]
+    );
+    const statusCount = useMemo(() => {
+        const count = { imported: 0, review: 0, notImported: 0 };
+        for (const e of entries) if (e.action === "show") count[statusOf(e)] += 1;
+        return count;
+    }, [entries, statusOf]);
+    const shownEntries = statusFilter ? entries.filter((e) => e.action === "show" && statusOf(e) === statusFilter) : entries;
+
+    function markImported(candidateIds) {
+        setImportedNow((prev) => new Set([...prev, ...candidateIds.map(String)]));
+        setReviews((prev) => prev.filter((r) => !candidateIds.map(String).includes(String(r.candidateId))));
+    }
+
+    // "Needs review" window: same decision as on the import result
+    // (Same person – link / Import as new candidate), one candidate at a time.
+    async function resolveFromList(candidateId, choice) {
+        if (!jobId || !candidateId || resolvingRef.current) return;
+        resolvingRef.current = true;
+        setResolvingId(candidateId);
+        try {
+            const json = await fetchJson("/api/recruitly/import/", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    jobId,
+                    clientDocumentId,
+                    candidateIds: [candidateId],
+                    ...(choice?.linkTo ? { linkTo: { [candidateId]: choice.linkTo } } : { newCandidateIds: [candidateId] }),
+                    freshPipeline: false,
+                }),
+            });
+            const row = (json.results || []).find((r) => r.candidateId === candidateId);
+            if (row && (row.outcome === "created" || row.outcome === "updated")) {
+                markImported([candidateId]);
+                setReviewRow(null);
+            } else if (row) {
+                setReviewRow({ ...row, resolveError: row.outcome === "review" ? "" : row.reason || "Not imported. Please try again." });
+                if (row.outcome === "review") setReviews((prev) => prev.map((r) => (r.candidateId === candidateId ? row : r)));
+            }
+        } catch (error) {
+            setReviewRow((prev) => (prev ? { ...prev, resolveError: error.message } : prev));
+        } finally {
+            resolvingRef.current = false;
+            setResolvingId("");
+        }
+    }
+
+    const importable = shownEntries.filter((e) => e.action === "show");
     const allSelected = importable.length > 0 && importable.every((e) => selected.includes(e.pipelineId));
     const someSelected = selected.length > 0 && !allSelected;
 
@@ -1305,55 +1491,133 @@ export default function RecruitlyImportPage() {
         setSelected(allSelected ? [] : importable.map((e) => e.pipelineId));
     }
 
-    async function runImport() {
-        const candidateIds = entries
-            .filter((e) => selected.includes(e.pipelineId) && e.action === "show" && e.candidateId)
-            .map((e) => e.candidateId);
-        if (!jobId || candidateIds.length === 0) return;
-        if (!portalJobs.linked && !autoCreateJob) return;
+    function showRunResult(r) {
+        if (!r) return;
+        const rows = r.results || [];
+        setImportResult(rows.length ? { job: r.job, results: rows, recruitlyCalls: r.recruitlyCalls, summary: summarize(rows) } : null);
+        setImportError(
+            r.state === "failed"
+                ? `The import stopped at ${r.position} of ${r.total}: ${r.lastError || "a problem with Recruitly or the portal"}. ${rows.length ? "The candidates listed below were already imported. " : ""}Use “Import the remaining” to finish.`
+                : ""
+        );
+        setConfirm({ kind: "result" });
+    }
 
+    // Latest server-side run for a job (on choosing the job and while it runs).
+    const loadRun = useCallback(async (forJobId, { withReviews = false } = {}) => {
+        if (!forJobId) return null;
+        const request = ++runRequest.current;
+        try {
+            const json = await fetchJson(
+                `/api/recruitly/import-runs/?jobId=${encodeURIComponent(forJobId)}${withReviews ? "&reviews=1" : ""}`
+            );
+            if (request !== runRequest.current) return null;
+            setRun(json.run);
+            if (withReviews) setReviews(Array.isArray(json.reviews) ? json.reviews : []);
+            return json.run;
+        } catch {
+            return null; // progress is read again on the next poll
+        }
+    }, []);
+
+    // While the job's import runs: read progress every few seconds; when it
+    // ends, open the result (if it was started or watched on this screen).
+    useEffect(() => {
+        if (!runActive || !jobId) return undefined;
+        watchingRun.current = run.id;
+        const timer = setInterval(async () => {
+            const r = await loadRun(jobId);
+            if (r && !RUN_ACTIVE.includes(r.state) && watchingRun.current === r.id) {
+                watchingRun.current = "";
+                setSelected([]);
+                showRunResult(r);
+                loadRun(jobId, { withReviews: true }); // "Needs review" in the list
+                // Imported candidates lock the portal job link (no Change / Remove link).
+                loadPortalJobs(jobId);
+            }
+        }, RUN_POLL_MS);
+        return () => clearInterval(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [runActive, jobId, run?.id, loadRun]);
+
+    async function startImport(candidateIds) {
+        if (!jobId || candidateIds.length === 0) return;
         setImporting(true);
         setImportError("");
         setImportResult(null);
-        setImportProgress({ done: 0, total: candidateIds.length });
-
-        // Sent IMPORT_BATCH at a time: Recruitly allows 30 calls a minute, so a big
-        // job takes a while; small requests keep each one short and show progress.
-        const results = new Map();
-        let job = null;
-        let calls = 0;
         try {
-            for (let i = 0; i < candidateIds.length; i += IMPORT_BATCH) {
-                const json = await fetchJson("/api/recruitly/import/", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        jobId,
-                        clientDocumentId,
-                        candidateIds: candidateIds.slice(i, i + IMPORT_BATCH),
-                        freshPipeline: i === 0,
-                    }),
-                });
-                if (json.job) job = job ? { ...json.job, created: job.created || json.job.created } : json.job;
-                calls += Number(json.recruitlyCalls) || 0;
-                for (const r of json.results || []) results.set(`${r.outcome === "removed" ? "removed:" : ""}${r.candidateId}`, r);
-                setImportProgress({ done: Math.min(i + IMPORT_BATCH, candidateIds.length), total: candidateIds.length });
-            }
-            setSelected([]);
+            const json = await fetchJson("/api/recruitly/import-runs/", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ jobId, clientDocumentId, candidateIds }),
+            });
+            runRequest.current += 1; // a progress read already on its way is older
+            watchingRun.current = json.run?.id || "";
+            setRun(json.run);
+            setConfirm(null);
+            // The Import button sits at the bottom of a long list: bring the
+            // progress panel into view so staff see the import has started.
+            setTimeout(() => runPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
         } catch (error) {
-            setImportError(
-                results.size ? `${error.message} The candidates listed below were already imported.` : error.message
-            );
-        } finally {
-            if (results.size) {
-                const rows = [...results.values()];
-                setImportResult({ job, results: rows, recruitlyCalls: calls, summary: summarize(rows) });
-            }
-            setImporting(false);
-            setImportProgress(null);
+            setImportError(error.message);
             setConfirm({ kind: "result" });
-            // Imported candidates lock the portal job link (no Change / Remove link).
-            if (results.size) loadPortalJobs(jobId);
+            loadRun(jobId); // e.g. one is already running: show it
+        } finally {
+            setImporting(false);
+        }
+    }
+
+    function runImport() {
+        const candidateIds = entries
+            .filter((e) => selected.includes(e.pipelineId) && e.action === "show" && e.candidateId)
+            .map((e) => e.candidateId);
+        if (!portalJobs.linked && !autoCreateJob) return;
+        startImport(candidateIds);
+    }
+
+    function carryOnRun() {
+        if (!run?.remainingIds?.length) return;
+        setConfirm(null);
+        startImport(run.remainingIds);
+    }
+
+    // Finished run with candidates that still failed after the automatic retry.
+    function retryFailed() {
+        if (!run?.failedIds?.length || runActive) return;
+        setConfirm(null);
+        startImport(run.failedIds);
+    }
+
+    // "Stop import" on the panel asks first (portal dialog, not the browser's).
+    function askStopRun() {
+        if (!run?.id || stoppingRun) return;
+        setConfirm({ kind: "stopRun" });
+    }
+
+    async function stopRunNow() {
+        if (!run?.id || stoppingRun) return;
+        setStoppingRun(true);
+        try {
+            const json = await fetchJson(`/api/recruitly/import-runs/${encodeURIComponent(run.id)}/stop/`, { method: "POST" });
+            runRequest.current += 1;
+            watchingRun.current = "";
+            setRun(json.run);
+            loadPortalJobs(jobId);
+            // The batch already under way finishes first (it can wait on Recruitly's
+            // limit for a while): read the count again until it stops changing.
+            const stoppedJob = jobId;
+            const startedAt = Date.now();
+            const settle = async () => {
+                if (Date.now() - startedAt > 180000) return;
+                const r = await loadRun(stoppedJob);
+                if (r && r.state === "stopped" && !r.settled) setTimeout(settle, 4000);
+            };
+            setTimeout(settle, 2000);
+        } catch (error) {
+            setNotice(error.message);
+        } finally {
+            setStoppingRun(false);
+            setConfirm(null);
         }
     }
 
@@ -1389,6 +1653,7 @@ export default function RecruitlyImportPage() {
             });
             const row = (json.results || []).find((r) => r.candidateId === candidateId);
             if (row) patch(() => row);
+            if (row && (row.outcome === "created" || row.outcome === "updated")) markImported([candidateId]);
         } catch (error) {
             patch((r) => ({ ...r, resolveError: error.message }));
         } finally {
@@ -1703,6 +1968,16 @@ export default function RecruitlyImportPage() {
                         </div>
 
                         <ErrorBox message={pipelineError} onRetry={() => reloadJob()} />
+                        <div ref={runPanelRef} className="scroll-mt-28">
+                        <RunPanel
+                            run={run}
+                            stopping={stoppingRun}
+                            onStop={askStopRun}
+                            onCarryOn={carryOnRun}
+                            onRetryFailed={retryFailed}
+                            onShowResult={() => showRunResult(run)}
+                        />
+                        </div>
                         {loadingPipeline ? <Spinner label="Loading candidates from Recruitly…" /> : null}
 
                         {pipeline ? (
@@ -1725,6 +2000,35 @@ export default function RecruitlyImportPage() {
                                         </span>
                                     ) : null}
                                 </div>
+
+                                {pipeline.summary.show > 0 ? (
+                                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                                        <span className="text-gray-500">Show:</span>
+                                        {[
+                                            ["", `All (${entries.length})`, "bg-white text-gray-700 ring-gray-300"],
+                                            ["imported", `Imported (${statusCount.imported})`, "bg-green-50 text-green-800 ring-green-200"],
+                                            ["review", `Needs review (${statusCount.review})`, "bg-amber-50 text-amber-800 ring-amber-200"],
+                                            ["notImported", `Not imported (${statusCount.notImported})`, "bg-gray-50 text-gray-700 ring-gray-200"],
+                                        ].map(([key, label, style]) => (
+                                            <button
+                                                key={key || "all"}
+                                                type="button"
+                                                onClick={() => {
+                                                    setStatusFilter(key);
+                                                    setSelected([]);
+                                                }}
+                                                aria-pressed={statusFilter === key}
+                                                className={cls(
+                                                    "rounded-full px-3 py-1 font-medium ring-1 transition",
+                                                    style,
+                                                    statusFilter === key ? "ring-2 ring-red-700" : "opacity-80 hover:opacity-100"
+                                                )}
+                                            >
+                                                {label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                ) : null}
 
                                 {!pipeline.complete || pipeline.placementsComplete === false ? (
                                     <ErrorBox
@@ -1756,11 +2060,14 @@ export default function RecruitlyImportPage() {
                                                     <th className="px-3 py-3 font-semibold">Candidate</th>
                                                     <th className="px-3 py-3 font-semibold">Recruitly stage</th>
                                                     <th className="px-3 py-3 font-semibold">Portal stage</th>
+                                                    <th className="px-3 py-3 font-semibold">Status</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {entries.map((e) => {
+                                                {shownEntries.map((e) => {
                                                     const canImport = e.action === "show";
+                                                    const status = canImport ? statusOf(e) : "";
+                                                    const review = status === "review" ? reviewById.get(String(e.candidateId)) : null;
                                                     const isSelected = selected.includes(e.pipelineId);
                                                     const note = e.reason || e.placementStatus || "";
                                                     return (
@@ -1812,6 +2119,24 @@ export default function RecruitlyImportPage() {
                                                                     <span className="text-xs text-gray-400">Not shown yet</span>
                                                                 )}
                                                             </td>
+                                                            <td className="px-3 py-3" onClick={(ev) => ev.stopPropagation()}>
+                                                                {status === "imported" ? (
+                                                                    <span className="inline-flex rounded-full bg-green-50 px-2.5 py-0.5 text-xs font-medium text-green-800 ring-1 ring-green-200">
+                                                                        Imported
+                                                                    </span>
+                                                                ) : status === "review" ? (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setReviewRow(review)}
+                                                                        title={review?.reason || "Decide on this candidate"}
+                                                                        className="inline-flex rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-amber-300 hover:bg-amber-100"
+                                                                    >
+                                                                        Needs review
+                                                                    </button>
+                                                                ) : status === "notImported" ? (
+                                                                    <span className="text-xs text-gray-400">Not imported</span>
+                                                                ) : null}
+                                                            </td>
                                                         </tr>
                                                     );
                                                 })}
@@ -1840,11 +2165,12 @@ export default function RecruitlyImportPage() {
                                             </span>
                                             <button
                                                 type="button"
-                                                disabled={selected.length === 0 || importing}
+                                                disabled={selected.length === 0 || importing || runActive}
+                                                title={runActive ? "An import for this job is running; wait for it to finish or stop it." : undefined}
                                                 onClick={() => setConfirm({ kind: "import" })}
                                                 className="rounded-lg bg-red-700 px-5 py-2 text-sm font-medium text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
                                             >
-                                                {importing ? "Importing…" : "Import selected"}
+                                                {runActive ? "Import running…" : "Import selected"}
                                             </button>
                                         </div>
                                     </div>
@@ -2023,8 +2349,9 @@ export default function RecruitlyImportPage() {
                     </ul>
                     {selected.length > LARGE_IMPORT ? (
                         <p className="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600">
-                            Recruitly allows 30 requests a minute, so a large import takes a little while (about 2 minutes for 50
-                            candidates). Please keep this page open until it finishes.
+                            Large imports take time: about 8 candidates a minute (around an hour for 500). You don&apos;t need to
+                            wait here – the import keeps going even if you close this page or your laptop. Come back to this job
+                            any time to see the progress and the result.
                         </p>
                     ) : null}
                     <div className="mt-5 flex justify-end gap-2">
@@ -2042,13 +2369,59 @@ export default function RecruitlyImportPage() {
                             onClick={runImport}
                             className="rounded-lg bg-red-700 px-4 py-2 text-sm font-medium text-white hover:bg-red-800 disabled:opacity-60"
                         >
-                            {importing
-                                ? importProgress
-                                    ? importProgress.done + 1 >= Math.min(importProgress.done + IMPORT_BATCH, importProgress.total)
-                                        ? `Importing ${importProgress.total} of ${importProgress.total}…`
-                                        : `Importing ${importProgress.done + 1}–${Math.min(importProgress.done + IMPORT_BATCH, importProgress.total)} of ${importProgress.total}…`
-                                    : "Importing…"
-                                : "Import"}
+                            {importing ? "Starting…" : "Import"}
+                        </button>
+                    </div>
+                </Modal>
+            ) : null}
+
+            {reviewRow ? (
+                <Modal
+                    title="Needs review"
+                    wide
+                    busy={Boolean(resolvingId)}
+                    onClose={() => {
+                        if (resolvingRef.current) return;
+                        setReviewRow(null);
+                    }}
+                >
+                    <div className="text-sm text-gray-700">
+                        <div className="font-medium text-gray-900">
+                            {reviewRow.name || "Candidate"}
+                            {reviewRow.reference ? <span className="text-gray-500"> · {reviewRow.reference}</span> : null}
+                        </div>
+                        <p className="mt-1 text-amber-800">{reviewRow.reason || "The portal was not sure whether this is a new person."}</p>
+                        {(reviewRow.possibleMatches || []).length ? (
+                            <CompareMatches row={reviewRow} jobRef={run?.job?.referenceNo || "this job"} />
+                        ) : null}
+                        {reviewRow.resolveError ? <p className="mt-2 text-xs text-red-700">{reviewRow.resolveError}</p> : null}
+                        {/* Same as the import result: the two buttons only for a name-only
+                            match. Email, phone, CA number or Recruitly ID clashes need the
+                            record corrected first (in Recruitly or the portal). */}
+                        {reviewRow.nameOnly ? (
+                            <ReviewActions
+                                key={reviewRow.candidateId}
+                                row={reviewRow}
+                                busy={Boolean(resolvingId)}
+                                working={resolvingId === reviewRow.candidateId}
+                                onResolve={(choice) => resolveFromList(reviewRow.candidateId, choice)}
+                            />
+                        ) : (
+                            <p className="mt-3 rounded-lg bg-gray-50 p-3 text-xs text-gray-600">
+                                This can&apos;t be decided here: the details clash with another record. Check the portal candidate
+                                above, correct the email, phone or CA number in Recruitly or the portal so they match, then import
+                                this candidate again.
+                            </p>
+                        )}
+                    </div>
+                    <div className="mt-5 flex justify-end">
+                        <button
+                            type="button"
+                            disabled={Boolean(resolvingId)}
+                            onClick={() => setReviewRow(null)}
+                            className="rounded-lg border border-gray-200 bg-white px-5 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                        >
+                            Close
                         </button>
                     </div>
                 </Modal>
@@ -2079,21 +2452,21 @@ export default function RecruitlyImportPage() {
                     ) : null}
                     <div className="mt-5 flex justify-end gap-3">
                         {importError ? (
-                            // Same candidates again (the selection is kept when an import fails);
-                            // re-importing ones already done is safe: they come back "updated".
-                            // Reopens the Import dialog so its progress ("Importing 1–3 of N…") shows.
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setImportResult(null);
-                                    setImportError("");
-                                    setConfirm({ kind: "import" });
-                                    runImport();
-                                }}
-                                className="rounded-lg border border-red-700 px-5 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
-                            >
-                                Try again
-                            </button>
+                            // A failed run: carry on with the candidates it had not reached
+                            // (re-importing ones already done is safe: they come back "updated").
+                            run?.remainingIds?.length && !runActive ? (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setImportResult(null);
+                                        setImportError("");
+                                        carryOnRun();
+                                    }}
+                                    className="rounded-lg border border-red-700 px-5 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
+                                >
+                                    Import the remaining {run.remainingIds.length}
+                                </button>
+                            ) : null
                         ) : null}
                         <button
                             type="button"
@@ -2106,6 +2479,39 @@ export default function RecruitlyImportPage() {
                             className="rounded-lg bg-red-700 px-5 py-2 text-sm font-medium text-white hover:bg-red-800"
                         >
                             Close
+                        </button>
+                    </div>
+                </Modal>
+            ) : null}
+
+            {confirm?.kind === "stopRun" && run ? (
+                <Modal title="Stop this import?" onClose={() => setConfirm(null)} busy={stoppingRun}>
+                    <p className="text-sm text-gray-700">
+                        The import has done <span className="font-semibold">{run.position}</span> of{" "}
+                        <span className="font-semibold">{run.total}</span> candidates.
+                    </p>
+                    <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-gray-600">
+                        <li>It stops after the candidates it is working on now.</li>
+                        <li>Candidates already imported stay imported.</li>
+                        <li>You can import the rest later.</li>
+                    </ul>
+                    <div className="mt-5 flex justify-end gap-2">
+                        <button
+                            type="button"
+                            autoFocus
+                            disabled={stoppingRun}
+                            onClick={() => setConfirm(null)}
+                            className="rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                        >
+                            Keep importing
+                        </button>
+                        <button
+                            type="button"
+                            disabled={stoppingRun}
+                            onClick={stopRunNow}
+                            className="rounded-lg bg-red-700 px-4 py-2 text-sm font-medium text-white hover:bg-red-800 disabled:opacity-60"
+                        >
+                            {stoppingRun ? "Stopping…" : "Stop import"}
                         </button>
                     </div>
                 </Modal>

@@ -876,6 +876,52 @@ export interface ApiPiplineChatPiplineChat extends Struct.CollectionTypeSchema {
   };
 }
 
+export interface ApiRecruitlyImportRunRecruitlyImportRun
+  extends Struct.CollectionTypeSchema {
+  collectionName: 'recruitly_import_runs';
+  info: {
+    description: 'One row per Recruitly import started from the portal. The portal server works through the candidates by itself (the browser only shows progress) and carries on after a restart. Written by the portal only; do not edit.';
+    displayName: 'Recruitly Import Run';
+    pluralName: 'recruitly-import-runs';
+    singularName: 'recruitly-import-run';
+  };
+  options: {
+    draftAndPublish: false;
+  };
+  attributes: {
+    candidateIds: Schema.Attribute.JSON;
+    clientDocumentId: Schema.Attribute.String & Schema.Attribute.Required;
+    createdAt: Schema.Attribute.DateTime;
+    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    finishedAt: Schema.Attribute.DateTime;
+    heartbeatAt: Schema.Attribute.DateTime;
+    lastError: Schema.Attribute.Text;
+    locale: Schema.Attribute.String & Schema.Attribute.Private;
+    localizations: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::recruitly-import-run.recruitly-import-run'
+    > &
+      Schema.Attribute.Private;
+    portalJobRef: Schema.Attribute.String;
+    position: Schema.Attribute.Integer & Schema.Attribute.DefaultTo<0>;
+    publishedAt: Schema.Attribute.DateTime;
+    recruitlyCalls: Schema.Attribute.Integer & Schema.Attribute.DefaultTo<0>;
+    recruitlyJobId: Schema.Attribute.String & Schema.Attribute.Required;
+    results: Schema.Attribute.JSON;
+    startedAt: Schema.Attribute.DateTime;
+    startedBy: Schema.Attribute.String;
+    state: Schema.Attribute.Enumeration<
+      ['queued', 'running', 'done', 'stopped', 'failed']
+    > &
+      Schema.Attribute.Required &
+      Schema.Attribute.DefaultTo<'queued'>;
+    updatedAt: Schema.Attribute.DateTime;
+    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+  };
+}
+
 export interface ApiRecruitlyStageMapRecruitlyStageMap
   extends Struct.CollectionTypeSchema {
   collectionName: 'recruitly_stage_maps';
@@ -1494,6 +1540,7 @@ declare module '@strapi/strapi' {
       'api::job.job': ApiJobJob;
       'api::log.log': ApiLogLog;
       'api::pipline-chat.pipline-chat': ApiPiplineChatPiplineChat;
+      'api::recruitly-import-run.recruitly-import-run': ApiRecruitlyImportRunRecruitlyImportRun;
       'api::recruitly-stage-map.recruitly-stage-map': ApiRecruitlyStageMapRecruitlyStageMap;
       'api::staff.staff': ApiStaffStaff;
       'plugin::content-releases.release': PluginContentReleasesRelease;
