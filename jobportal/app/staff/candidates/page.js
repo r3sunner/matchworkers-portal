@@ -1,5 +1,5 @@
 "use client";
-import { fileLink } from "@/lib/fileLink";
+import { cvFileName, fileLink } from "@/lib/fileLink";
 
 import useAuthClient from "@/lib/useAuthClient";
 import Link from "next/link";
@@ -59,12 +59,6 @@ function isPdfUrl(url) {
 
 function isValidLink(url) {
     return url;
-}
-
-function proxyMediaUrl(url) {
-    const s = String(url || "").trim();
-    if (!s) return "";
-    return `/api/media/proxy?url=${encodeURIComponent(s)}`;
 }
 
 async function fetchJsonSafe(url, options = {}) {
@@ -424,7 +418,6 @@ export default function CandidatesPage() {
     const [cvLoading, setCvLoading] = useState(false);
     const [cvFailed, setCvFailed] = useState(false);
     const [cvError, setCvError] = useState("");
-    const [cvObjectUrl, setCvObjectUrl] = useState("");
     const [cvRetryKey, setCvRetryKey] = useState(0);
 
     const [selectedIds, setSelectedIds] = useState(() => new Set());
@@ -545,7 +538,6 @@ export default function CandidatesPage() {
         setCvLoading(false);
         setCvFailed(false);
         setCvError("");
-        setCvObjectUrl("");
     }
 
     useEffect(() => {
@@ -573,7 +565,6 @@ export default function CandidatesPage() {
             setDetail(json);
             console.log("Candidate detail:", json);
             const cvUrl = json?.existingMedia?.CV?.url || "";
-            setCvObjectUrl("");
             setCvError("");
 
             if (isPdfUrl(cvUrl)) {
@@ -591,96 +582,17 @@ export default function CandidatesPage() {
     }
 
 
-    useEffect(() => {
+    // CV preview: the frame loads the portal file link directly. The portal
+    // checks the login and sends the browser straight to storage (r10), so the
+    // PDF is not first downloaded by this page. The link carries the download
+    // name ("CA-1234 Full Candidate Profile.pdf"). "Retry Preview" adds a
+    // counter so the frame loads again.
+    const cvPreviewUrl = useMemo(() => {
         const cvUrl = detail?.existingMedia?.CV?.url || "";
-
-        if (!selectedCandidate || !isPdfUrl(cvUrl)) {
-            setCvObjectUrl("");
-            return undefined;
-        }
-
-        const controller = new AbortController();
-        let objectUrl = "";
-        let active = true;
-
-        setCvLoading(true);
-        setCvFailed(false);
-        setCvError("");
-        setCvObjectUrl("");
-
-        async function loadPdfPreview() {
-            try {
-                const response = await fetch(proxyMediaUrl(cvUrl), {
-                    method: "GET",
-                    cache: "no-store",
-                    signal: controller.signal,
-                });
-
-                if (!response.ok) {
-                    const responseText = await response.text();
-                    let message = `CV preview request failed (${response.status})`;
-
-                    try {
-                        const json = responseText ? JSON.parse(responseText) : null;
-                        message = json?.error || message;
-                    } catch {
-                        if (responseText) {
-                            message = `${message}: ${responseText.slice(0, 120)}`;
-                        }
-                    }
-
-                    throw new Error(message);
-                }
-
-                const contentType = String(
-                    response.headers.get("content-type") || ""
-                ).toLowerCase();
-
-                if (
-                    contentType &&
-                    !contentType.includes("application/pdf") &&
-                    !contentType.includes("application/octet-stream")
-                ) {
-                    throw new Error(
-                        `The server returned "${contentType}" instead of a PDF.`
-                    );
-                }
-
-                const pdfBlob = await response.blob();
-
-                if (!active) return;
-
-                objectUrl = URL.createObjectURL(
-                    pdfBlob.type
-                        ? pdfBlob
-                        : new Blob([pdfBlob], { type: "application/pdf" })
-                );
-
-                setCvObjectUrl(objectUrl);
-            } catch (error) {
-                if (!active || error?.name === "AbortError") return;
-
-                console.error("CV preview error:", error);
-                setCvFailed(true);
-                setCvError(error?.message || "CV preview failed to load");
-            } finally {
-                if (active) {
-                    setCvLoading(false);
-                }
-            }
-        }
-
-        loadPdfPreview();
-
-        return () => {
-            active = false;
-            controller.abort();
-
-            if (objectUrl) {
-                URL.revokeObjectURL(objectUrl);
-            }
-        };
-    }, [selectedCandidate, detail?.existingMedia?.CV?.url, cvRetryKey]);
+        if (!selectedCandidate || !isPdfUrl(cvUrl)) return "";
+        const link = fileLink(cvUrl, cvFileName(detail?.candidate || selectedCandidate));
+        return cvRetryKey ? `${link}&retry=${cvRetryKey}` : link;
+    }, [selectedCandidate, detail?.existingMedia?.CV?.url, detail?.candidate, cvRetryKey]);
 
     const selectedCount = selectedIds.size;
 
@@ -1784,7 +1696,7 @@ export default function CandidatesPage() {
                                         <div className="flex items-center justify-between gap-2">
                                             <div className="text-sm text-gray-800">CV Preview </div>
                                             {detail?.existingMedia?.CV?.url ? (
-                                                <a href={fileLink(detail.existingMedia.CV.url)} target="_blank" rel="noreferrer" className="text-sm text-blue-600 hover:underline">
+                                                <a href={fileLink(detail.existingMedia.CV.url, cvFileName(detail?.candidate || selectedCandidate))} target="_blank" rel="noreferrer" className="text-sm text-blue-600 hover:underline">
                                                     Open / Download
                                                 </a>
                                             ) : (
@@ -1817,7 +1729,6 @@ export default function CandidatesPage() {
                                                                         setCvFailed(false);
                                                                         setCvError("");
                                                                         setCvLoading(true);
-                                                                        setCvObjectUrl("");
                                                                         setCvRetryKey((value) => value + 1);
                                                                     }}
                                                                     className="mt-3 rounded-lg bg-red-700 px-3 py-2 text-sm text-white hover:opacity-90"
@@ -1827,10 +1738,10 @@ export default function CandidatesPage() {
                                                             </div>
                                                         ) : (
                                                             <div className="h-[65vh] sm:h-[78vh]">
-                                                                {cvObjectUrl ? (
+                                                                {cvPreviewUrl ? (
                                                                     <iframe
-                                                                        key={cvObjectUrl}
-                                                                        src={cvObjectUrl}
+                                                                        key={cvPreviewUrl}
+                                                                        src={cvPreviewUrl}
                                                                         title="CV PDF"
                                                                         className="w-full h-full"
                                                                         onLoad={() => {
@@ -1849,7 +1760,7 @@ export default function CandidatesPage() {
                                                 ) : (
                                                     <div className="p-3 bg-gray-50">
                                                         <SafeImage
-                                                            src={proxyMediaUrl(detail.existingMedia.CV.url)}
+                                                            src={fileLink(detail.existingMedia.CV.url)}
                                                             alt="CV"
                                                             width={1200}
                                                             height={1600}

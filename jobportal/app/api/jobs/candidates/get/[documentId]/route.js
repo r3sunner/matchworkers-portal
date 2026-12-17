@@ -61,6 +61,8 @@ function pickCandidate(candidate, STRAPI_BASE_URL) {
     return {
         documentId,
         referenceNumber: cd?.referenceNumber || "",
+        // CA number: used for the CV download name (r10).
+        caNumber: cd?.caNumber || "",
         firstName: cd?.firstName || "",
         lastName: cd?.lastName || "",
         fullName: cd?.fullName || "",

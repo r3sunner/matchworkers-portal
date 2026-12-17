@@ -1,5 +1,5 @@
 "use client";
-import { fileLink } from "@/lib/fileLink";
+import { cvFileName, fileLink } from "@/lib/fileLink";
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -323,6 +323,10 @@ export default function EditCandidatePage() {
     const [submitMsg, setSubmitMsg] = useState("");
     const [loading, setLoading] = useState(true);
 
+    // CV download name ("CA-1234 Full Candidate Profile"), set when the candidate loads.
+
+    const [cvName, setCvName] = useState("");
+
     const [existingMedia, setExistingMedia] = useState({
         profileImage: { url: "", name: "" },
         CV: { url: "", name: "" },
@@ -479,6 +483,7 @@ export default function EditCandidatePage() {
                     job_roles: jr,
                 });
 
+                setCvName(cvFileName(json?.candidate || json?.formDefaults));
                 setExistingMedia(
                     json.existingMedia || {
                         profileImage: { url: "", name: "" },
@@ -1063,7 +1068,7 @@ export default function EditCandidatePage() {
 
                                             {existingMedia?.CV?.url && !(CV instanceof File) ? (
                                                 <a
-                                                    href={fileLink(existingMedia.CV.url)}
+                                                    href={fileLink(existingMedia.CV.url, cvName)}
                                                     target="_blank"
                                                     rel="noreferrer"
                                                     className="mt-2 inline-block text-xs text-red-700 hover:underline"

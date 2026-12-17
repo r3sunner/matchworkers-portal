@@ -48,6 +48,30 @@ export async function freshFileUrl(url, { request = strapiRequest } = {}) {
     }
 }
 
+// A signed link straight to storage, carrying the file name the browser should
+// use (Strapi /api/file-link, r10). Lets documents open directly from storage
+// instead of through the portal server, which was slow for big PDFs.
+// Returns { url, name, mime } (url null for files not in the bucket), or null
+// when Strapi can't answer (e.g. an older Strapi without the route): the media
+// proxy then passes the file through itself as before.
+export async function signedFileLink(url, name = "", { request = strapiRequest } = {}) {
+    const stored = storedFileUrl(url);
+    if (!stored || stored.startsWith("/")) return null;
+
+    try {
+        const json = await request("/file-link", { query: { url: stored, name: String(name || "") } });
+        if (!json || typeof json !== "object") return null;
+        return {
+            url: json.url ? String(json.url) : null,
+            name: json.name ? String(json.name) : "",
+            mime: json.mime ? String(json.mime) : "",
+        };
+    } catch (error) {
+        console.error("[PRIVATE_FILES] Signed link lookup failed:", error?.status || error?.name || "Error");
+        return null;
+    }
+}
+
 // The portal's own address, for links written into notifications and exports.
 export function portalBaseUrl(fallback = "") {
     return String(process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_BASE_URL || fallback || "")

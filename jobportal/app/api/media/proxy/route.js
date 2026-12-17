@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { verifyLoginSession } from "@/lib/server/requireStaffSession";
-import { freshFileUrl } from "@/lib/server/privateFiles";
+import { freshFileUrl, signedFileLink } from "@/lib/server/privateFiles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -120,9 +120,26 @@ export async function GET(req) {
 
         const { searchParams } = new URL(req.url);
         const inputUrl = searchParams.get("url");
+        const wantedName = searchParams.get("name") || "";
         const givenUrl = normalizeFileUrl(inputUrl);
+
         // A fresh signed link each time, so a page left open still works.
-        const fileUrl = givenUrl ? normalizeFileUrl(await freshFileUrl(givenUrl.toString())) : null;
+        // It carries the file name for downloads (e.g. "CA-1234 Full Candidate Profile.pdf").
+        const link = givenUrl ? await signedFileLink(givenUrl.toString(), wantedName) : null;
+        const signedTarget = link?.url ? normalizeFileUrl(link.url) : null;
+
+        // Documents open straight from storage with that short-lived link
+        // (faster than passing big PDFs through this server). Photos and logos
+        // still come through here so the browser can keep them for 5 minutes.
+        if (signedTarget && !/^image\//i.test(link.mime || "")) {
+            const redirect = NextResponse.redirect(signedTarget.toString(), 302);
+            redirect.headers.set("Cache-Control", "private, no-store, max-age=0");
+            redirect.headers.set("Referrer-Policy", "no-referrer");
+            return redirect;
+        }
+
+        const fileUrl = signedTarget
+            || (givenUrl ? normalizeFileUrl(await freshFileUrl(givenUrl.toString())) : null);
 
         if (!fileUrl) {
             return NextResponse.json(
@@ -181,9 +198,13 @@ export async function GET(req) {
                 : upstream.headers.get("content-type") ||
                 "application/octet-stream"
         );
-        const fileName = decodeURIComponent(finalUpstreamUrl.pathname.split("/").pop() || "file")
-            .replace(/[^\w.\-]+/g, "_")
+        const storedName = decodeURIComponent(finalUpstreamUrl.pathname.split("/").pop() || "file");
+        const storedExt = (storedName.match(/\.[a-z0-9]{1,8}$/i) || [""])[0];
+        let fileName = (link?.name || wantedName || storedName)
+            .replace(/[^\w. \-]+/g, "_")
+            .trim()
             .slice(0, 120);
+        if (storedExt && !fileName.toLowerCase().endsWith(storedExt.toLowerCase())) fileName += storedExt;
         headers.set("Content-Disposition", `inline; filename="${fileName || "file"}"`);
         // Photos and logos: the browser may keep them for 5 minutes (this
         // browser only), so long candidate lists don't ask again on every

@@ -1,5 +1,5 @@
 "use client";
-import { fileLink } from "@/lib/fileLink";
+import { cvFileName, fileLink } from "@/lib/fileLink";
 
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -144,12 +144,6 @@ function isValidLink(value) {
     return /^https?:\/\//i.test(raw);
 }
 
-function proxyMediaUrl(url) {
-    const s = String(url || "").trim();
-    if (!s) return "";
-    return `/api/media/proxy?url=${encodeURIComponent(s)}`;
-}
-
 function withProcess(items, processKey) {
     return (Array.isArray(items) ? items : []).map((x) => ({
         ...x,
@@ -198,7 +192,7 @@ function CandidateAvatar({
     );
 }
 
-function CvPreview({ cvUrl }) {
+function CvPreview({ cvUrl, cvName = "" }) {
     const [loading, setLoading] = useState(Boolean(cvUrl));
     const [failed, setFailed] = useState(false);
     const loadedRef = useRef(false);
@@ -233,7 +227,7 @@ function CvPreview({ cvUrl }) {
                     CV Preview (PDF)
                 </div>
                 <a
-                    href={fileLink(cvUrl)}
+                    href={fileLink(cvUrl, cvName)}
                     target="_blank"
                     rel="noreferrer"
                     className="text-sm text-blue-600 hover:underline"
@@ -262,7 +256,7 @@ function CvPreview({ cvUrl }) {
                         </p>
                         <div className="mt-3">
                             <a
-                                href={fileLink(cvUrl)}
+                                href={fileLink(cvUrl, cvName)}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex rounded-lg bg-red-700 px-4 py-2 text-sm text-white hover:opacity-90"
@@ -274,7 +268,7 @@ function CvPreview({ cvUrl }) {
                 ) : (
                     <div className="h-[65vh] sm:h-[78vh]">
                         <iframe
-                            src={proxyMediaUrl(cvUrl)}
+                            src={fileLink(cvUrl, cvName)}
                             title="CV PDF"
                             className="h-full w-full"
                             onLoad={() => {
@@ -290,7 +284,7 @@ function CvPreview({ cvUrl }) {
             <p className="mt-2 text-xs text-gray-500">
                 Tip: If preview doesn&apos;t load, click{" "}
                 <a
-                    href={fileLink(cvUrl)}
+                    href={fileLink(cvUrl, cvName)}
                     target="_blank"
                     rel="noreferrer"
                     className="font-medium text-blue-600 hover:underline"
@@ -2034,6 +2028,7 @@ export default function JobCandidatesPage() {
                         <CvPreview
                             key={candidateForPopup.cvUrl || "no-cv"}
                             cvUrl={candidateForPopup.cvUrl}
+                            cvName={cvFileName(candidateForPopup)}
                         />
 
                         <div className="mt-4 flex justify-end">

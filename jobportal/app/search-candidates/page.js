@@ -1,5 +1,5 @@
 "use client";
-import { fileLink } from "@/lib/fileLink";
+import { cvFileName, fileLink } from "@/lib/fileLink";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
@@ -1205,7 +1205,7 @@ export default function SearchCandidatesPage() {
                                     <div className="text-sm font-semibold text-gray-800">CV</div>
                                     {selectedCandidate.cv?.url ? (
                                         <a
-                                            href={fileLink(selectedCandidate.cv.url)}
+                                            href={fileLink(selectedCandidate.cv.url, cvFileName(selectedCandidate))}
                                             target="_blank"
                                             rel="noreferrer"
                                             className="text-sm rounded-lg bg-gray-900 text-white px-3 py-2 hover:opacity-90"

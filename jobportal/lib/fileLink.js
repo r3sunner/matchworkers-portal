@@ -7,7 +7,11 @@
 // previews are returned unchanged.
 // A signature query string is dropped: the proxy signs the file again each
 // time, so the link in the page never carries a usable storage link.
-export function fileLink(url) {
+//
+// name (optional): the file name the browser uses when the file is downloaded,
+// without extension (the stored file's extension is added), e.g. from
+// cvFileName(candidate).
+export function fileLink(url, name = "") {
     const s = String(url || "").trim();
     if (!s) return "";
     if (s.startsWith("/api/media/proxy")) return s;
@@ -16,5 +20,16 @@ export function fileLink(url) {
     if (!isStored) return s;
 
     const plain = /[?&]X-Amz-Signature=/i.test(s) ? s.split("?")[0] : s;
-    return `/api/media/proxy/?url=${encodeURIComponent(plain)}`;
+    const cleanName = String(name || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    return `/api/media/proxy/?url=${encodeURIComponent(plain)}${cleanName ? `&name=${encodeURIComponent(cleanName)}` : ""}`;
+}
+
+// Download name for a candidate's CV: "CA-1234 Full Candidate Profile",
+// falling back to the portal reference number, then the candidate's name.
+export function cvFileName(candidate) {
+    // Accepts a candidate, a Strapi entry ({ attributes }) or a Strapi response ({ data }).
+    const raw = candidate?.data && typeof candidate.data === "object" ? candidate.data : candidate;
+    const c = raw?.attributes || raw || {};
+    const who = String(c.caNumber || c.referenceNumber || c.fullName || "").trim();
+    return who ? `${who} Full Candidate Profile` : "Full Candidate Profile";
 }

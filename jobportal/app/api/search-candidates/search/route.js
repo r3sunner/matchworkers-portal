@@ -365,6 +365,8 @@ export async function POST(req) {
                     id: row?.id ?? null,
                     documentId: row?.documentId || a?.documentId || "",
                     referenceNumber: a?.referenceNumber || "",
+                    // CA number: used for the CV download name (r10).
+                    caNumber: a?.caNumber || "",
                     fullName: a?.fullName || "",
                     firstName: a?.firstName || "",
                     lastName: a?.lastName || "",

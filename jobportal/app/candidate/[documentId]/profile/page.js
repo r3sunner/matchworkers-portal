@@ -1,5 +1,5 @@
 "use client";
-import { fileLink } from "@/lib/fileLink";
+import { cvFileName, fileLink } from "@/lib/fileLink";
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -32,12 +32,6 @@ function isPdfUrl(url) {
 
 function isValidLink(url) {
     return !!String(url || "").trim();
-}
-
-function proxyMediaUrl(url) {
-    const s = String(url || "").trim();
-    if (!s) return "";
-    return `/api/media/proxy?url=${encodeURIComponent(s)}`;
 }
 
 async function fetchJsonSafe(url) {
@@ -189,7 +183,8 @@ export default function CandidateProfilePage() {
     const existingMedia = detail?.existingMedia || {};
     const profileImageUrl = existingMedia?.profileImage?.url || "";
     const cvUrl = existingMedia?.CV?.url || "";
-    const previewCvUrl = proxyMediaUrl(cvUrl);
+    const cvName = cvFileName(detail?.candidate || form);
+    const previewCvUrl = fileLink(cvUrl, cvName);
 
     return (
         <div className="min-h-screen bg-gray-50">
@@ -416,7 +411,7 @@ export default function CandidateProfilePage() {
 
                                     {cvUrl ? (
                                         <a
-                                            href={fileLink(cvUrl)}
+                                            href={previewCvUrl}
                                             target="_blank"
                                             rel="noreferrer"
                                             className="text-sm text-blue-600 hover:underline"
@@ -468,7 +463,7 @@ export default function CandidateProfilePage() {
                                         ) : (
                                             <div className="p-3 bg-gray-50">
                                                 <img
-                                                    src={proxyMediaUrl(cvUrl)}
+                                                    src={fileLink(cvUrl)}
                                                     alt="CV"
                                                     className="w-full max-h-[78vh] object-contain rounded-xl border border-gray-400 bg-white"
                                                     onError={(e) => {

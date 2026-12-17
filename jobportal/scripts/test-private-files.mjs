@@ -7,8 +7,8 @@ process.env.STRAPI_BASE_URL = "http://strapi.test/api";
 process.env.STRAPI_TOKEN = "FAKE-TOKEN";
 process.env.NEXT_PUBLIC_APP_URL = "https://portal.test";
 
-const { storedFileUrl, isSignedUrl, freshFileUrl, portalFileLinksInText, portalBaseUrl } = await import("../lib/server/privateFiles.js");
-const { fileLink } = await import("../lib/fileLink.js");
+const { storedFileUrl, isSignedUrl, freshFileUrl, signedFileLink, portalFileLinksInText, portalBaseUrl } = await import("../lib/server/privateFiles.js");
+const { fileLink, cvFileName } = await import("../lib/fileLink.js");
 
 const BUCKET = "https://bucket.s3.eu-north-1.amazonaws.com";
 const SIGNED = `${BUCKET}/cv_ab12.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=x&X-Amz-Date=20261202T000000Z&X-Amz-Expires=900&X-Amz-Signature=deadbeef&X-Amz-SignedHeaders=host&x-id=GetObject`;
@@ -88,4 +88,52 @@ test("portal address comes from the settings, else the fallback", () => {
     assert.equal(portalBaseUrl("http://fallback/"), "http://fallback");
     process.env.NEXT_PUBLIC_APP_URL = keep;
     if (keepBase !== undefined) process.env.NEXT_PUBLIC_BASE_URL = keepBase;
+});
+
+// r10: CV download name and documents straight from storage.
+test("file link carries the download name only when given", () => {
+    const url = `${BUCKET}/cv_ab12.pdf`;
+    assert.equal(fileLink(url), `/api/media/proxy/?url=${encodeURIComponent(url)}`);
+    assert.equal(
+        fileLink(url, "CA-1234 Full Candidate Profile"),
+        `/api/media/proxy/?url=${encodeURIComponent(url)}&name=${encodeURIComponent("CA-1234 Full Candidate Profile")}`
+    );
+    assert.equal(fileLink(url, "   "), `/api/media/proxy/?url=${encodeURIComponent(url)}`);
+    assert.ok(!fileLink(SIGNED, "x").includes("X-Amz-Signature"));
+    assert.equal(fileLink("/images/default-avatar.jpg", "x"), "/images/default-avatar.jpg");
+});
+
+test("CV download name: CA number, else reference number, else name", () => {
+    assert.equal(cvFileName({ caNumber: "CA-1234", referenceNumber: "R-9", fullName: "A B" }), "CA-1234 Full Candidate Profile");
+    assert.equal(cvFileName({ referenceNumber: "R-9", fullName: "A B" }), "R-9 Full Candidate Profile");
+    assert.equal(cvFileName({ fullName: "Asha Rai" }), "Asha Rai Full Candidate Profile");
+    assert.equal(cvFileName({ attributes: { caNumber: "CA-7" } }), "CA-7 Full Candidate Profile");
+    assert.equal(cvFileName(null), "Full Candidate Profile");
+    assert.equal(cvFileName({ data: { caNumber: "CA-8", referenceNumber: "CAN_8" }, meta: {} }), "CA-8 Full Candidate Profile");
+    assert.equal(cvFileName({ data: { referenceNumber: "CAN_8" } }), "CAN_8 Full Candidate Profile");
+});
+
+test("signed storage link asks Strapi with the stored address and the name", async () => {
+    let asked = null;
+    const request = async (path, opts) => {
+        asked = { path, opts };
+        return { url: `${BUCKET}/cv_ab12.pdf?X-Amz-Signature=abc`, name: "CA-1 Full Candidate Profile.pdf", mime: "application/pdf" };
+    };
+    const link = await signedFileLink(SIGNED, "CA-1 Full Candidate Profile", { request });
+    assert.equal(asked.path, "/file-link");
+    assert.deepEqual(asked.opts.query, { url: `${BUCKET}/cv_ab12.pdf`, name: "CA-1 Full Candidate Profile" });
+    assert.equal(link.url, `${BUCKET}/cv_ab12.pdf?X-Amz-Signature=abc`);
+    assert.equal(link.name, "CA-1 Full Candidate Profile.pdf");
+    assert.equal(link.mime, "application/pdf");
+});
+
+test("signed storage link: local files and Strapi errors fall back (null)", async () => {
+    let called = false;
+    const request = async () => { called = true; return {}; };
+    assert.equal(await signedFileLink("/uploads/a.pdf", "x", { request }), null);
+    assert.equal(called, false);
+    const failing = async () => { const e = new Error("no route"); e.status = 404; throw e; };
+    assert.equal(await signedFileLink(`${BUCKET}/a.pdf`, "x", { request: failing }), null);
+    const notBucket = async () => ({ url: null, name: "a.pdf", mime: "application/pdf" });
+    assert.deepEqual(await signedFileLink(`${BUCKET}/a.pdf`, "", { request: notBucket }), { url: null, name: "a.pdf", mime: "application/pdf" });
 });
