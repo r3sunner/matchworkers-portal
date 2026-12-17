@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { getRoleFromUser, safeNextPath } from "@/lib/pageAccess";
 
 export default function LoginForm() {
     const router = useRouter();
@@ -46,7 +47,10 @@ export default function LoginForm() {
                 return;
             }
 
-            const redirectTo = nextUrl || data?.redirectTo || "/";
+            // The page from the login link only if this role may open it;
+            // otherwise the role's own home page (no 401 after logging in).
+            const home = data?.redirectTo || "/";
+            const redirectTo = safeNextPath(nextUrl, getRoleFromUser(data?.user), home);
             router.replace(redirectTo);
             router.refresh();
         } catch (err) {
