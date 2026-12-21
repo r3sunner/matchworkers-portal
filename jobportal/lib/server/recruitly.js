@@ -9,13 +9,18 @@ const RECRUITLY_BASE_URL = (process.env.RECRUITLY_BASE_URL || "https://api.recru
 const REQUEST_TIMEOUT_MS = 20000;
 const RETRY_DELAY_MS = 600;
 
-// Recruitly allows 30 read requests per minute (and 10,000 a day shared by all
-// of Matchworkers' keys). The portal keeps under that with a margin: at most
-// RECRUITLY_MAX_PER_MINUTE calls (default 25) in any rolling minute, shared by
-// every route in this server process. Read at call time so tests can lower them.
+// Recruitly allows 30 read requests per minute for each type of request
+// (e.g. candidate details, file list, file download), per account, shared by
+// all of Matchworkers' keys. The portal keeps under that with a margin: at most
+// RECRUITLY_MAX_PER_MINUTE calls (default 25) of one type in any rolling
+// minute, and RECRUITLY_MAX_TOTAL_PER_MINUTE (default 75) of all types
+// together, shared by every route in this server process. A 429 from Recruitly
+// (limit reached, e.g. by another tool on the same account) is still waited
+// out and retried once. Read at call time so tests can lower them.
 function rateConfig() {
     return {
         max: Number(process.env.RECRUITLY_MAX_PER_MINUTE) || 25,
+        maxTotal: Number(process.env.RECRUITLY_MAX_TOTAL_PER_MINUTE) || 75,
         windowMs: Number(process.env.RECRUITLY_RATE_WINDOW_MS) || 60000,
         waitOn429Ms: Number(process.env.RECRUITLY_429_WAIT_MS) || 20000,
     };
@@ -25,24 +30,50 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Kept on globalThis so all routes share one limiter (Next bundles routes separately).
 const rateState = (globalThis.__recruitlyRate ??= { times: [], chain: Promise.resolve() });
+rateState.byType ??= {};
+rateState.chains ??= {};
 
-// Waits until a call is allowed, then records it. Calls queue in order.
-function waitForSlot() {
-    const run = rateState.chain.then(async () => {
-        const { max, windowMs } = rateConfig();
+// The type of a request: its path with the IDs taken out, e.g.
+// "/api/candidate/:id", "/api/nova/files/:id/download". Recruitly's own path
+// words never contain digits; IDs always do.
+export function requestType(path) {
+    return String(path || "")
+        .split("?")[0]
+        .split("/")
+        .map((part) => (/\d/.test(part) ? ":id" : part))
+        .join("/");
+}
+
+// Waits until a call of this type is allowed, then records it. Calls of one
+// type queue in order; different types don't wait for each other (only for
+// the overall cap).
+function waitForSlot(type = "") {
+    const previous = rateState.chains[type] || Promise.resolve();
+    const run = previous.then(async () => {
         for (;;) {
+            const { max, maxTotal, windowMs } = rateConfig();
             const now = Date.now();
+            const ofType = (rateState.byType[type] || []).filter((t) => now - t < windowMs);
+            rateState.byType[type] = ofType;
             rateState.times = rateState.times.filter((t) => now - t < windowMs);
-            if (rateState.times.length < max) {
+            if (ofType.length < max && rateState.times.length < maxTotal) {
+                ofType.push(now);
                 rateState.times.push(now);
                 return;
             }
-            const waitMs = windowMs - (now - rateState.times[0]) + 25;
-            console.log(`[RECRUITLY] ${max} calls in the last minute; waiting ${Math.ceil(waitMs / 1000)}s`);
+            const waits = [];
+            if (ofType.length >= max) waits.push(windowMs - (now - ofType[0]) + 25);
+            if (rateState.times.length >= maxTotal) waits.push(windowMs - (now - rateState.times[0]) + 25);
+            const waitMs = Math.max(25, ...waits);
+            console.log(
+                ofType.length >= max
+                    ? `[RECRUITLY] ${max} calls of ${type} in the last minute; waiting ${Math.ceil(waitMs / 1000)}s`
+                    : `[RECRUITLY] ${maxTotal} calls in the last minute; waiting ${Math.ceil(waitMs / 1000)}s`
+            );
             await sleep(waitMs);
         }
     });
-    rateState.chain = run.catch(() => {});
+    rateState.chains[type] = run.catch(() => {});
     return run;
 }
 
@@ -140,7 +171,7 @@ export async function recruitlyRequest(method, path, { params, counter, binary =
     // Other errors are not retried.
     let res;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
-        await waitForSlot();
+        await waitForSlot(requestType(path));
         if (counter) counter.calls += 1;
         const startedAt = Date.now();
         try {

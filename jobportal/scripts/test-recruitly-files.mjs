@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 process.env.RECRUITLY_API_KEY = "FAKE";
 process.env.RECRUITLY_MAX_PER_MINUTE = "100000";
 process.env.STRAPI_BASE_URL = "http://strapi.test/api";
+process.env.RECRUITLY_MAX_TOTAL_PER_MINUTE = "100000";
 process.env.STRAPI_TOKEN = "FAKE-TOKEN";
 for (const level of ["log", "error", "warn"]) console[level] = () => {};
 

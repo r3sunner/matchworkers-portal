@@ -24,6 +24,7 @@ for (const level of ["log", "error"]) {
 process.env.RECRUITLY_API_KEY = FAKE_KEY;
 // Keep the limiter out of the way in general tests; dedicated tests lower it.
 process.env.RECRUITLY_MAX_PER_MINUTE = "100000";
+process.env.RECRUITLY_MAX_TOTAL_PER_MINUTE = "100000";
 process.env.RECRUITLY_429_WAIT_MS = "5";
 const recruitly = await import("../lib/server/recruitly.js");
 
@@ -366,12 +367,82 @@ test("placementsForJob: first-page result is reused for the same Placed candidat
     assert.ok(sent.length >= 1, "a new Placed candidate is not served from the old result");
 });
 
-// ---- Rate limiter (Recruitly: 30 reads per minute) ----
+// ---- Rate limiter (Recruitly: 30 reads per minute per request type) ----
+
+test("request type: the path without its IDs", () => {
+    assert.equal(recruitly.requestType("/api/candidate/matc6fad7dc102d64cd790380d59ede6ee9e"), "/api/candidate/:id");
+    assert.equal(recruitly.requestType("/api/nova/files/9a4bfa5d-cc69-4c8f-bc2f-2dc2b8f93769/download"), "/api/nova/files/:id/download");
+    assert.equal(recruitly.requestType("/api/nova/files/record/matc7b4878a385cf4b9d8a1b29e64744d3ee"), "/api/nova/files/record/:id");
+    assert.equal(recruitly.requestType("/api/nova/jobs/list"), "/api/nova/jobs/list");
+    assert.equal(recruitly.requestType("/api/nova/pipelines/job/matc9871aa?x=1"), "/api/nova/pipelines/job/:id");
+});
+
+test("limiter: each request type has its own allowance; different types don't wait for each other", async () => {
+    process.env.RECRUITLY_MAX_PER_MINUTE = "3";
+    process.env.RECRUITLY_RATE_WINDOW_MS = "400";
+    globalThis.__recruitlyRate.times = []; globalThis.__recruitlyRate.byType = {};
+    try {
+        const started = Date.now();
+        const stamps = { a: [], b: [] };
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = async (url, options) => {
+            const kind = String(url).includes("/api/candidate/") ? "a" : "b";
+            stamps[kind].push(Date.now() - started);
+            return origFetch(url, options);
+        };
+        try {
+            await Promise.all([
+                ...Array.from({ length: 3 }, (_, i) => recruitly.recruitlyRequest("GET", `/api/candidate/matc${i}1`)),
+                ...Array.from({ length: 3 }, (_, i) => recruitly.recruitlyRequest("GET", `/api/nova/files/record/matc${i}2`)),
+            ]);
+        } finally {
+            globalThis.fetch = origFetch;
+        }
+        assert.equal(stamps.a.length, 3);
+        assert.equal(stamps.b.length, 3);
+        assert.ok(Math.max(...stamps.a, ...stamps.b) < 200, "6 calls of 2 types (3 each) all go straight away");
+    } finally {
+        process.env.RECRUITLY_MAX_PER_MINUTE = "100000";
+        delete process.env.RECRUITLY_RATE_WINDOW_MS;
+        globalThis.__recruitlyRate.times = []; globalThis.__recruitlyRate.byType = {};
+    }
+});
+
+test("limiter: the overall cap still holds across types", async () => {
+    process.env.RECRUITLY_MAX_PER_MINUTE = "100";
+    process.env.RECRUITLY_MAX_TOTAL_PER_MINUTE = "4";
+    process.env.RECRUITLY_RATE_WINDOW_MS = "400";
+    globalThis.__recruitlyRate.times = []; globalThis.__recruitlyRate.byType = {};
+    try {
+        const started = Date.now();
+        const stamps = [];
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = async (url, options) => {
+            stamps.push(Date.now() - started);
+            return origFetch(url, options);
+        };
+        try {
+            await Promise.all(Array.from({ length: 6 }, (_, i) =>
+                recruitly.recruitlyRequest("GET", i % 2 ? `/api/candidate/matc${i}` : `/api/nova/files/record/matc${i}`)));
+        } finally {
+            globalThis.fetch = origFetch;
+        }
+        stamps.sort((a, b) => a - b);
+        assert.equal(stamps.length, 6);
+        assert.ok(stamps[3] < 200, "first 4 go straight away");
+        assert.ok(stamps[4] >= 390, `5th waits for the window (${stamps[4]}ms)`);
+    } finally {
+        process.env.RECRUITLY_MAX_PER_MINUTE = "100000";
+        process.env.RECRUITLY_MAX_TOTAL_PER_MINUTE = "100000";
+        delete process.env.RECRUITLY_RATE_WINDOW_MS;
+        globalThis.__recruitlyRate.times = []; globalThis.__recruitlyRate.byType = {};
+    }
+});
 
 test("limiter: never more than the allowed calls in a rolling window, then waits", async () => {
     process.env.RECRUITLY_MAX_PER_MINUTE = "3";
     process.env.RECRUITLY_RATE_WINDOW_MS = "400";
-    globalThis.__recruitlyRate.times = [];
+    globalThis.__recruitlyRate.times = []; globalThis.__recruitlyRate.byType = {};
     try {
         const started = Date.now();
         const stamps = [];
@@ -396,7 +467,7 @@ test("limiter: never more than the allowed calls in a rolling window, then waits
     } finally {
         process.env.RECRUITLY_MAX_PER_MINUTE = "100000";
         delete process.env.RECRUITLY_RATE_WINDOW_MS;
-        globalThis.__recruitlyRate.times = [];
+        globalThis.__recruitlyRate.times = []; globalThis.__recruitlyRate.byType = {};
     }
 });
 
