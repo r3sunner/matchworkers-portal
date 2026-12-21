@@ -1,6 +1,7 @@
 export const runtime = "nodejs";
 
 import qs from "qs";
+import { fileLink } from "@/lib/fileLink";
 
 function joinUrl(base, path) {
     const b = String(base || "").replace(/\/+$/, "");
@@ -12,11 +13,13 @@ function strapiOrigin(apiBase) {
     return String(apiBase || "").replace(/\/api\/?$/, "").replace(/\/+$/, "");
 }
 
+// Private documents: photos go out as portal links (login needed), never as
+// storage links.
 function mediaUrl(file, apiBase) {
     const url = file?.url || file?.attributes?.url || "";
     if (!url) return "";
-    if (/^https?:\/\//i.test(url)) return url;
-    return `${strapiOrigin(apiBase)}${url}`;
+    if (/^https?:\/\//i.test(url)) return fileLink(url);
+    return fileLink(`${strapiOrigin(apiBase)}${url}`);
 }
 
 async function readBodySafe(res) {

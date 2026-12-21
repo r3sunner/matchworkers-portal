@@ -5,6 +5,8 @@ import qs from "qs";
 import fs from "fs";
 import path from "path";
 import { CreateNotification } from "@/lib/server/notification";
+import { fileLink } from "@/lib/fileLink";
+import { portalBaseUrl, storedFileUrl } from "@/lib/server/privateFiles";
 
 
 
@@ -186,6 +188,13 @@ function mapContacts(client) {
     }));
 }
 
+// Private documents: the logo link in the file is a lasting portal link (login
+// needed), never a storage link that expires or opens without a login.
+function portalLogoLink(appBase, url) {
+    const stored = storedFileUrl(url);
+    return stored ? `${appBase}${fileLink(stored)}` : "";
+}
+
 function setHyperlinkCell(row, key, value) {
     const url = cleanString(value);
     const cell = row.getCell(key);
@@ -278,6 +287,7 @@ async function createClientExportSuccessNotification({ mode, q, leadStatus, sele
 }
 
 export async function POST(req) {
+    const APP_BASE = portalBaseUrl(new URL(req.url).origin);
     const STRAPI_BASE_URL = process.env.STRAPI_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL;
     const RAW_TOKEN = String(process.env.STRAPI_TOKEN || process.env.API_TOKEN || "").trim();
 
@@ -493,7 +503,7 @@ export async function POST(req) {
                 shortDescription: client?.shortDescription || "",
                 privateNote: client?.privateNote || "",
 
-                logoUrl: logo.url || "",
+                logoUrl: portalLogoLink(APP_BASE, logo.url),
 
                 contact1Name: contacts?.[0]?.name || "",
                 contact1Designation: contacts?.[0]?.designation || "",
@@ -512,7 +522,7 @@ export async function POST(req) {
             });
 
             setHyperlinkCell(row, "website", client?.website || "");
-            setHyperlinkCell(row, "logoUrl", logo.url || "");
+            setHyperlinkCell(row, "logoUrl", portalLogoLink(APP_BASE, logo.url));
         });
 
         worksheet.eachRow((row) => {

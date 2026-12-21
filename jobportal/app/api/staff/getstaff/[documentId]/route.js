@@ -1,5 +1,6 @@
 export const runtime = "nodejs";
 import qs from "qs";
+import { fileLink, portalLinksDeep } from "@/lib/fileLink";
 
 /* ----------------------------- helpers ---------------------------- */
 
@@ -29,7 +30,8 @@ function normalizeStrapiMedia(media, STRAPI_BASE_URL) {
     const origin = String(STRAPI_BASE_URL || "").replace(/\/api\/?$/, "");
     const absUrl = url ? (url.startsWith("http") ? url : joinUrl(origin, url)) : "";
 
-    return { id, name, url: absUrl };
+    // Private documents: portal link (login needed), never a storage link.
+    return { id, name, url: fileLink(absUrl) };
 }
 
 function unwrapOne(parsed) {
@@ -161,7 +163,7 @@ export async function GET(req, { params }) {
         };
 
         return Response.json(
-            { ok: true, documentId, existingMedia, formDefaults, staff: parsed },
+            { ok: true, documentId, existingMedia, formDefaults, staff: portalLinksDeep(parsed) },
             { status: 200 }
         );
     } catch (err) {

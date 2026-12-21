@@ -8,7 +8,7 @@ process.env.STRAPI_TOKEN = "FAKE-TOKEN";
 process.env.NEXT_PUBLIC_APP_URL = "https://portal.test";
 
 const { storedFileUrl, isSignedUrl, freshFileUrl, signedFileLink, portalFileLinksInText, portalBaseUrl } = await import("../lib/server/privateFiles.js");
-const { fileLink, cvFileName } = await import("../lib/fileLink.js");
+const { fileLink, cvFileName, portalLinksDeep } = await import("../lib/fileLink.js");
 
 const BUCKET = "https://bucket.s3.eu-north-1.amazonaws.com";
 const SIGNED = `${BUCKET}/cv_ab12.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=x&X-Amz-Date=20261202T000000Z&X-Amz-Expires=900&X-Amz-Signature=deadbeef&X-Amz-SignedHeaders=host&x-id=GetObject`;
@@ -136,4 +136,36 @@ test("signed storage link: local files and Strapi errors fall back (null)", asyn
     assert.equal(await signedFileLink(`${BUCKET}/a.pdf`, "x", { request: failing }), null);
     const notBucket = async () => ({ url: null, name: "a.pdf", mime: "application/pdf" });
     assert.deepEqual(await signedFileLink(`${BUCKET}/a.pdf`, "", { request: notBucket }), { url: null, name: "a.pdf", mime: "application/pdf" });
+});
+
+test("Strapi record passed on as it is: every file url becomes a portal link", () => {
+    const record = {
+        data: {
+            companyName: "Test Co",
+            website: "https://example.com",
+            logo: { id: 4, name: "logo.png", url: SIGNED, formats: { thumbnail: { url: `${BUCKET}/thumb_logo.png?X-Amz-Signature=abc` } } },
+            image: { url: "/uploads/photo.png" },
+            documents: [{ file: { url: SIGNED } }],
+        },
+    };
+    const out = portalLinksDeep(record);
+    const text = JSON.stringify(out);
+    assert.doesNotMatch(text, /X-Amz-Signature/);
+    assert.equal(out.data.logo.url, fileLink(SIGNED));
+    assert.equal(out.data.logo.formats.thumbnail.url, fileLink(`${BUCKET}/thumb_logo.png`));
+    assert.equal(out.data.image.url, fileLink("/uploads/photo.png"));
+    assert.equal(out.data.documents[0].file.url, fileLink(SIGNED));
+    assert.equal(out.data.website, "https://example.com");
+    assert.equal(out.data.companyName, "Test Co");
+    assert.equal(out.data.logo.id, 4);
+});
+
+test("Strapi record copy: input unchanged; empty and portal links kept", () => {
+    const record = { logo: { url: SIGNED }, image: { url: "" }, photo: { url: "/api/media/proxy/?url=x" }, none: null };
+    const out = portalLinksDeep(record);
+    assert.equal(record.logo.url, SIGNED);
+    assert.equal(out.image.url, "");
+    assert.equal(out.photo.url, "/api/media/proxy/?url=x");
+    assert.equal(out.none, null);
+    assert.equal(portalLinksDeep(null), null);
 });

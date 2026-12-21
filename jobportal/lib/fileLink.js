@@ -33,3 +33,17 @@ export function cvFileName(candidate) {
     const who = String(c.caNumber || c.referenceNumber || c.fullName || "").trim();
     return who ? `${who} Full Candidate Profile` : "Full Candidate Profile";
 }
+
+// For API answers that pass a Strapi record on as it is: every stored file's
+// "url" (and its picture sizes under "formats") becomes a portal link, so the
+// answer never carries a storage link. Returns a copy; the input is unchanged.
+export function portalLinksDeep(value) {
+    if (Array.isArray(value)) return value.map(portalLinksDeep);
+    if (!value || typeof value !== "object") return value;
+
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+        out[key] = key === "url" && typeof item === "string" ? fileLink(item) : portalLinksDeep(item);
+    }
+    return out;
+}
