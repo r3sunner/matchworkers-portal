@@ -9,9 +9,11 @@
 // saved; if the portal restarts, the run carries on from there (see
 // instrumentation.js).
 //
-// Runs are worked through one after another (Recruitly's limit is shared by
-// all of them anyway). Stop: the row is marked "stopped"; the runner checks
-// the row before each batch.
+// Runs take turns, one batch each (r10): a small import started while a big
+// one is running starts within seconds instead of waiting for the big one to
+// finish. One batch at a time overall (Recruitly's limit is shared by all of
+// them anyway). Stop: the row is marked "stopped"; the runner checks the row
+// before each batch.
 import { strapiFetchAll, strapiRequest } from "@/lib/server/portalStrapi";
 import { importPost } from "@/lib/server/recruitlyImport";
 
@@ -22,15 +24,16 @@ const ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
 const ACTIVE = ["queued", "running"];
 
 // A failed batch (Recruitly or the portal not answering) is tried again after
-// a pause; after BATCH_TRIES failures in a row the run stops as "failed" and
-// staff can start it again (already imported candidates are just updated).
+// a pause, without holding up other runs; after BATCH_TRIES failures in a row
+// the run stops as "failed" and staff can start it again (already imported
+// candidates are just updated).
 const BATCH_TRIES = 4;
 const RETRY_WAIT_MS = Number(process.env.IMPORT_RUN_RETRY_WAIT_MS) || 30000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // One runner loop per server process (Next bundles routes separately).
-const state = (globalThis.__recruitlyImportRunner ??= { loop: null, again: false });
+const state = (globalThis.__recruitlyImportRunner ??= { loop: null, again: false, lastId: null });
 
 export class ImportRunError extends Error {
     constructor(message, status = 400) {
@@ -108,6 +111,12 @@ async function loadRun(documentId) {
 async function saveRun(documentId, data) {
     const json = await strapiRequest(`${RUNS}/${encodeURIComponent(documentId)}`, { method: "PUT", body: { data } });
     return json?.data || null;
+}
+
+// Still queued / running? (Staff may stop a run while a batch is under way.)
+async function stillActive(documentId) {
+    const row = await loadRun(documentId);
+    return Boolean(row && ACTIVE.includes(row.state));
 }
 
 async function activeRuns(filters = {}) {
@@ -215,6 +224,15 @@ export async function stopRun(documentId, session) {
     return saved;
 }
 
+// The run whose turn it is: the one after the run served last (oldest first),
+// so every active run gets one batch in turn.
+export function nextInTurn(runs, lastId) {
+    const list = Array.isArray(runs) ? runs : [];
+    if (list.length === 0) return null;
+    const at = list.findIndex((r) => r?.documentId === lastId);
+    return list[(at + 1) % list.length] || list[0];
+}
+
 // Starts the loop if it is not running; if it is, makes it look again when done.
 export function kickRunner() {
     if (state.loop) {
@@ -225,10 +243,19 @@ export function kickRunner() {
         try {
             do {
                 state.again = false;
+                let idleTurns = 0;
                 for (;;) {
-                    const [next] = await activeRuns();
-                    if (!next) break;
-                    await workThrough(next);
+                    const runs = await activeRuns();
+                    if (runs.length === 0) break;
+                    const next = nextInTurn(runs, state.lastId);
+                    state.lastId = next.documentId;
+                    const worked = await step(next);
+                    // Every run only waiting (pause before the retry): wait a little.
+                    idleTurns = worked ? 0 : idleTurns + 1;
+                    if (idleTurns >= runs.length) {
+                        idleTurns = 0;
+                        await sleep(1000);
+                    }
                 }
             } while (state.again);
         } catch (error) {
@@ -239,131 +266,186 @@ export function kickRunner() {
     })();
 }
 
-async function workThrough(row) {
-    const id = row.documentId;
+// One try of a batch through the import logic. A failed batch is tried again
+// on a later turn (after RETRY_WAIT_MS, other runs carry on meanwhile), up to
+// BATCH_TRIES times; see batchFailed().
+async function tryOnce(row, part, freshPipeline) {
+    const session = { ok: true, user: { email: row.startedBy || "staff" } };
+    try {
+        const res = await importPost(session, {
+            jobId: row.recruitlyJobId,
+            clientDocumentId: row.clientDocumentId,
+            candidateIds: part,
+            // First batch re-reads the pipeline from Recruitly; the rest reuse it (60 s).
+            freshPipeline,
+        });
+        const body = await res.json();
+        if (res.ok && body?.ok) return { json: body, failedCalls: 0 };
+        return {
+            json: null,
+            lastError: body?.error || `Import returned ${res.status}`,
+            failedCalls: Number(body?.recruitlyCalls) || 0,
+            // Problems with the request itself (wrong job / client) will not get better.
+            final: res.status >= 400 && res.status < 500 && res.status !== 429,
+        };
+    } catch (error) {
+        return { json: null, lastError: error?.message || "Import failed", failedCalls: 0, final: false };
+    }
+}
+
+// After a failed try: { giveUp } and the batchTry to save (tries so far and
+// when the next try may start).
+function batchFailed(row, saved, part, outcome) {
+    const tries = (Number(saved.batchTry?.tries) || 0) + 1;
+    console.warn(`[IMPORT_RUN] run ${row.documentId}: batch of ${part.length} failed (try ${tries}): ${outcome.lastError}`);
+    return {
+        giveUp: outcome.final || tries >= BATCH_TRIES,
+        batchTry: { tries, after: Date.now() + RETRY_WAIT_MS },
+    };
+}
+
+// One turn of a run: one batch of the list, or one batch of the end-of-run
+// retry, or finishing it. Works from the saved row each time, so a restart
+// carries on from the last saved batch. Returns false when the run only waits
+// (the pause before the retry), true otherwise.
+async function step(listed) {
+    const id = listed.documentId;
+    // Stopped by staff (or removed) since the list was read?
+    const row = await loadRun(id);
+    if (!row || !ACTIVE.includes(row.state)) {
+        console.log(`[IMPORT_RUN] run ${id}: ${row?.state || "removed"} at ${row?.position ?? "?"}`);
+        // Stopped: the batch under way has finished; the screen waits for this
+        // to show the final count (publicRun().settled).
+        if (row) await saveRun(id, { heartbeatAt: new Date().toISOString() });
+        return true;
+    }
+
     const ids = Array.isArray(row.candidateIds) ? row.candidateIds.map(String) : [];
-    const results = new Map((row.results?.items || []).map((r) => [resultKey(r), r]));
-    let job = row.results?.job || null;
+    let saved = row.results && typeof row.results === "object" ? row.results : {};
+    const results = new Map((saved.items || []).map((r) => [resultKey(r), r]));
+    let job = saved.job || null;
     let position = Math.min(Number(row.position) || 0, ids.length);
     let calls = Number(row.recruitlyCalls) || 0;
-    const session = { ok: true, user: { email: row.startedBy || "staff" } };
+    const now = () => new Date().toISOString();
 
-    // One batch through the import logic, tried up to BATCH_TRIES times.
-    async function tryBatch(part, freshPipeline) {
-        let lastError = "";
-        let failedCalls = 0;
-        for (let attempt = 1; attempt <= BATCH_TRIES; attempt += 1) {
-            try {
-                const res = await importPost(session, {
-                    jobId: row.recruitlyJobId,
-                    clientDocumentId: row.clientDocumentId,
-                    candidateIds: part,
-                    // First batch re-reads the pipeline from Recruitly; the rest reuse it (60 s).
-                    freshPipeline,
-                });
-                const body = await res.json();
-                if (res.ok && body?.ok) return { json: body, lastError: "", failedCalls };
-                lastError = body?.error || `Import returned ${res.status}`;
-                failedCalls += Number(body?.recruitlyCalls) || 0;
-                // Problems with the request itself (wrong job / client) will not get better.
-                if (res.status >= 400 && res.status < 500 && res.status !== 429) break;
-            } catch (error) {
-                lastError = error?.message || "Import failed";
-            }
-            console.warn(`[IMPORT_RUN] run ${id}: batch of ${part.length} failed (try ${attempt}): ${lastError}`);
-            if (attempt < BATCH_TRIES) await sleep(RETRY_WAIT_MS);
-        }
-        return { json: null, lastError, failedCalls };
+    // A failed batch waiting for its next try: let the other runs go.
+    if (Number(saved.batchTry?.after) > Date.now()) return false;
+
+    if (row.state === "queued") {
+        console.log(`[IMPORT_RUN] run ${id} job ${row.recruitlyJobId}: starting of ${ids.length}`);
+        await saveRun(id, { state: "running", heartbeatAt: now() });
+    } else if (state.carriedOn?.[id] !== true && position > 0 && position < ids.length) {
+        // First turn in this server process (e.g. after a restart).
+        console.log(`[IMPORT_RUN] run ${id} job ${row.recruitlyJobId}: carrying on at ${position} of ${ids.length}`);
     }
+    state.carriedOn = { ...(state.carriedOn || {}), [id]: true };
 
-    if (row.state === "queued" || position > 0) {
-        console.log(`[IMPORT_RUN] run ${id} job ${row.recruitlyJobId}: ${position > 0 ? `carrying on at ${position}` : "starting"} of ${ids.length}`);
-    }
-    await saveRun(id, { state: "running", heartbeatAt: new Date().toISOString() });
-
-    while (position < ids.length) {
-        // Stopped by staff (or removed) since the last batch?
-        const current = await loadRun(id);
-        if (!current || current.state !== "running") {
-            console.log(`[IMPORT_RUN] run ${id}: ${current?.state || "removed"} at ${position} of ${ids.length}`);
-            // Stopped: the batch under way has finished; the screen waits for this
-            // to show the final count (publicRun().settled).
-            if (current) await saveRun(id, { heartbeatAt: new Date().toISOString() });
-            return;
-        }
-
+    // The list itself: one batch.
+    if (position < ids.length) {
         const part = ids.slice(position, position + IMPORT_BATCH);
-        const { json, lastError, failedCalls } = await tryBatch(part, position === 0);
-        calls += failedCalls;
+        const outcome = await tryOnce(row, part, position === 0);
+        calls += outcome.failedCalls;
 
-        if (!json) {
-            await saveRun(id, {
-                state: "failed",
-                finishedAt: new Date().toISOString(),
-                lastError,
-                recruitlyCalls: calls,
-                heartbeatAt: new Date().toISOString(),
-            });
-            console.error(`[IMPORT_RUN] run ${id}: failed at ${position} of ${ids.length}: ${lastError}`);
-            return;
+        if (!outcome.json) {
+            const { giveUp, batchTry } = batchFailed(row, saved, part, outcome);
+            if (giveUp) {
+                await saveRun(id, {
+                    state: "failed",
+                    finishedAt: now(),
+                    lastError: outcome.lastError,
+                    results: { ...saved, batchTry: null },
+                    recruitlyCalls: calls,
+                    heartbeatAt: now(),
+                });
+                console.error(`[IMPORT_RUN] run ${id}: failed at ${position} of ${ids.length}: ${outcome.lastError}`);
+            } else {
+                await saveRun(id, { results: { ...saved, batchTry }, recruitlyCalls: calls, heartbeatAt: now() });
+            }
+            return true;
         }
 
+        const { json } = outcome;
         if (json.job) job = job ? { ...json.job, created: job.created || json.job.created } : json.job;
         for (const r of json.results || []) results.set(resultKey(r), r);
         calls += Number(json.recruitlyCalls) || 0;
         position += part.length;
+        saved = { ...saved, job, items: [...results.values()], batchTry: null };
 
         await saveRun(id, {
             position,
-            results: { job, items: [...results.values()] },
+            results: saved,
             recruitlyCalls: calls,
             portalJobRef: job?.referenceNo || null,
-            heartbeatAt: new Date().toISOString(),
+            heartbeatAt: now(),
         });
+        // More to do: next turn. Last batch: go straight on to the end of the run
+        // (so the run does not sit at "all done" waiting for another turn) –
+        // unless staff stopped it while the batch was under way.
+        if (position < ids.length) return true;
+        if (!(await stillActive(id))) return true;
     }
 
     // End of the list: one more try for candidates that failed or whose files
     // could not be copied, after a pause (Recruitly hiccups pass). Done once per
-    // run; after a restart in the middle of it, it simply runs again.
-    if (!row.results?.retried) {
-        const again = retryIdsFrom([...results.values()]);
-        if (again.length) {
-            console.log(`[IMPORT_RUN] run ${id}: trying ${again.length} failed candidate(s) again`);
-            await sleep(RETRY_WAIT_MS);
-            for (let i = 0; i < again.length; i += IMPORT_BATCH) {
-                const current = await loadRun(id);
-                if (!current || current.state !== "running") {
-                    console.log(`[IMPORT_RUN] run ${id}: ${current?.state || "removed"} during the retry`);
-                    return;
-                }
-                const { json, lastError, failedCalls } = await tryBatch(again.slice(i, i + IMPORT_BATCH), false);
-                calls += failedCalls;
-                if (!json) {
-                    // Leave them as failed; staff see "Retry the N failed".
-                    console.warn(`[IMPORT_RUN] run ${id}: retry stopped: ${lastError}`);
-                    break;
-                }
-                for (const r of json.results || []) results.set(resultKey(r), r);
-                calls += Number(json.recruitlyCalls) || 0;
+    // run. The pause does not hold up other runs.
+    if (!saved.retried) {
+        let queue = Array.isArray(saved.retryQueue) ? saved.retryQueue.map(String) : null;
+        if (!queue) {
+            queue = retryIdsFrom([...results.values()]);
+            if (queue.length) {
+                console.log(`[IMPORT_RUN] run ${id}: trying ${queue.length} failed candidate(s) again`);
                 await saveRun(id, {
-                    results: { job, items: [...results.values()] },
+                    results: { ...saved, job, items: [...results.values()], retryQueue: queue, retryAfter: Date.now() + RETRY_WAIT_MS },
                     recruitlyCalls: calls,
-                    heartbeatAt: new Date().toISOString(),
+                    heartbeatAt: now(),
                 });
+                return true;
             }
+        }
+        if (queue.length) {
+            if (Number(saved.retryAfter) > Date.now()) return false;
+            const part = queue.slice(0, IMPORT_BATCH);
+            const outcome = await tryOnce(row, part, false);
+            calls += outcome.failedCalls;
+            let rest = queue.slice(part.length);
+            let batchTry = null;
+            if (outcome.json) {
+                for (const r of outcome.json.results || []) results.set(resultKey(r), r);
+                calls += Number(outcome.json.recruitlyCalls) || 0;
+            } else {
+                const failed = batchFailed(row, saved, part, outcome);
+                if (failed.giveUp) {
+                    // Leave them as failed; staff see "Retry the N failed".
+                    console.warn(`[IMPORT_RUN] run ${id}: retry stopped: ${outcome.lastError}`);
+                    rest = [];
+                } else {
+                    rest = queue; // same batch again on a later turn
+                    batchTry = failed.batchTry;
+                }
+            }
+            await saveRun(id, {
+                results: { ...saved, job, items: [...results.values()], retryQueue: rest, batchTry },
+                recruitlyCalls: calls,
+                heartbeatAt: now(),
+            });
+            if (rest.length) return true;
+            if (!(await stillActive(id))) return true;
         }
     }
 
+    const items = [...results.values()];
     await saveRun(id, {
         state: "done",
-        finishedAt: new Date().toISOString(),
-        results: { job, items: [...results.values()], retried: true },
+        finishedAt: now(),
+        results: { job, items, retried: true },
         recruitlyCalls: calls,
-        heartbeatAt: new Date().toISOString(),
+        heartbeatAt: now(),
     });
+    delete state.carriedOn[id];
 
-    const count = (o) => [...results.values()].filter((r) => r.outcome === o).length;
+    const count = (o) => items.filter((r) => r.outcome === o).length;
     console.log(
         `[IMPORT_RUN] run ${id} job ${row.recruitlyJobId} done: ${ids.length} candidates, created ${count("created")}, updated ${count("updated")}, review ${count("review")}, skipped ${count("skipped")}, failed ${count("failed")}, removed ${count("removed")}, Recruitly calls ${calls}`
     );
+    return true;
 }
