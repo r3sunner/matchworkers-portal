@@ -1,5 +1,6 @@
 "use client";
 import { cvFileName, fileLink } from "@/lib/fileLink";
+import CvViewer from "@/app/components/shared/CvViewer";
 
 import useAuthClient from "@/lib/useAuthClient";
 import Link from "next/link";
@@ -1739,14 +1740,18 @@ export default function CandidatesPage() {
                                                         ) : (
                                                             <div className="h-[65vh] sm:h-[78vh]">
                                                                 {cvPreviewUrl ? (
-                                                                    <iframe
+                                                                    <CvViewer
                                                                         key={cvPreviewUrl}
                                                                         src={cvPreviewUrl}
-                                                                        title="CV PDF"
-                                                                        className="w-full h-full"
+                                                                        title={cvFileName(detail?.candidate || selectedCandidate)}
                                                                         onLoad={() => {
                                                                             setCvLoading(false);
                                                                             setCvFailed(false);
+                                                                        }}
+                                                                        onError={() => {
+                                                                            setCvLoading(false);
+                                                                            setCvFailed(true);
+                                                                            setCvError("The CV could not be shown here. Use Open / Download to open it in a new tab.");
                                                                         }}
                                                                     />
                                                                 ) : cvLoading ? null : (

@@ -1,5 +1,6 @@
 "use client";
 import { cvFileName, fileLink } from "@/lib/fileLink";
+import CvViewer from "@/app/components/shared/CvViewer";
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -157,7 +158,7 @@ export default function CandidateProfilePage() {
                             setCvFailed(true);
                             setCvLoading(false);
                         }
-                    }, 6000);
+                    }, 20000);
                 } else {
                     setCvLoading(false);
                     setCvFailed(false);
@@ -442,10 +443,14 @@ export default function CandidateProfilePage() {
                                                     </div>
                                                 ) : (
                                                     <div className="h-[65vh] sm:h-[78vh]">
-                                                        <iframe
+                                                        <CvViewer
                                                             src={previewCvUrl}
-                                                            title="CV PDF"
-                                                            className="w-full h-full"
+                                                            title={cvName}
+                                                            onError={() => {
+                                                                cvLoadedRef.current = true;
+                                                                setCvLoading(false);
+                                                                setCvFailed(true);
+                                                            }}
                                                             onLoad={() => {
                                                                 cvLoadedRef.current = true;
                                                                 setCvLoading(false);

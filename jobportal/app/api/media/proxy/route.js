@@ -131,7 +131,10 @@ export async function GET(req) {
         // Documents open straight from storage with that short-lived link
         // (faster than passing big PDFs through this server). Photos and logos
         // still come through here so the browser can keep them for 5 minutes.
-        if (signedTarget && !/^image\//i.test(link.mime || "")) {
+        // stream=1: the portal's CV viewer asks for the file through here when
+        // the browser may not read it from storage (no CORS setting on the bucket).
+        const wantsStream = searchParams.get("stream") === "1";
+        if (signedTarget && !wantsStream && !/^image\//i.test(link.mime || "")) {
             const redirect = NextResponse.redirect(signedTarget.toString(), 302);
             redirect.headers.set("Cache-Control", "private, no-store, max-age=0");
             redirect.headers.set("Referrer-Policy", "no-referrer");

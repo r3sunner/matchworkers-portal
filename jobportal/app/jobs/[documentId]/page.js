@@ -1,5 +1,6 @@
 "use client";
 import { cvFileName, fileLink } from "@/lib/fileLink";
+import CvViewer from "@/app/components/shared/CvViewer";
 
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -205,7 +206,7 @@ function CvPreview({ cvUrl, cvName = "" }) {
                 setFailed(true);
                 setLoading(false);
             }
-        }, 8000);
+        }, 20000);
 
         return () => {
             window.clearTimeout(timeoutId);
@@ -267,14 +268,18 @@ function CvPreview({ cvUrl, cvName = "" }) {
                     </div>
                 ) : (
                     <div className="h-[65vh] sm:h-[78vh]">
-                        <iframe
+                        <CvViewer
                             src={fileLink(cvUrl, cvName)}
-                            title="CV PDF"
-                            className="h-full w-full"
+                            title={cvName}
                             onLoad={() => {
                                 loadedRef.current = true;
                                 setLoading(false);
                                 setFailed(false);
+                            }}
+                            onError={() => {
+                                loadedRef.current = true;
+                                setLoading(false);
+                                setFailed(true);
                             }}
                         />
                     </div>
