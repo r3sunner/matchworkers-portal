@@ -116,14 +116,19 @@ export default function AgentsPage() {
 
     useEffect(() => {
         const timeoutId = setTimeout(() => {
+            const nextQ = search.trim();
+            // Only when the search text really changed: otherwise the list is not
+            // loaded again and "Loading agents..." would stay on for good (seen
+            // when the first list arrives within 350 ms, e.g. on page open).
+            if (nextQ === debouncedQ) return;
             setLoadingTable(true);
             setTableError("");
             setPage(1);
-            setDebouncedQ(search.trim());
+            setDebouncedQ(nextQ);
         }, 350);
 
         return () => clearTimeout(timeoutId);
-    }, [search]);
+    }, [search, debouncedQ]);
 
     async function loadAgents(nextPage = page, q = debouncedQ) {
         setLoadingTable(true);
