@@ -2,7 +2,8 @@
 // POST { jobId, clientDocumentId, candidateIds } → starts a run; the server
 //   works through it by itself (lib/server/importRunner.js).
 // GET ?jobId=<Recruitly job id> → the latest run for that job (progress and
-//   results); &reviews=1 adds the job's open review rows (last runs);
+//   results; while it runs, othersActive = number of other imports going);
+//   &reviews=1 adds the job's open review rows (last runs);
 //   without jobId → the runs still going.
 import { NextResponse } from "next/server";
 import { verifyStaffSession } from "@/lib/server/requireStaffSession";
@@ -46,7 +47,13 @@ export async function GET(req) {
         if (jobId) {
             const withReviews = new URL(req.url).searchParams.get("reviews") === "1";
             const [row, reviews] = await Promise.all([latestRunForJob(jobId), withReviews ? reviewsForJob(jobId) : null]);
-            return NextResponse.json({ ok: true, run: publicRun(row), ...(reviews ? { reviews } : {}) });
+            const run = publicRun(row);
+            // Active: how many other imports are going too (a count only – no
+            // names or jobs of other staff), for the "taking turns" message.
+            if (run && ["queued", "running"].includes(run.state)) {
+                run.othersActive = (await runningRuns()).filter((r) => r.documentId !== run.id).length;
+            }
+            return NextResponse.json({ ok: true, run, ...(reviews ? { reviews } : {}) });
         }
         const runs = await runningRuns();
         return NextResponse.json({

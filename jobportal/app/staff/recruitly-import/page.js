@@ -63,7 +63,9 @@ function RunPanel({ run, onShowResult, onStop, stopping, onCarryOn, onRetryFaile
                     <div className="flex items-center gap-2 font-medium">
                         <ClipLoader size={14} color="#0369a1" />
                         {run.state === "queued"
-                            ? `Import of ${run.total} candidates is waiting to start…`
+                            ? run.othersActive > 0
+                                ? `Import of ${run.total} candidates starts in a moment – another import is finishing its current step…`
+                                : `Import of ${run.total} candidates is waiting to start…`
                             : run.total && run.position >= run.total
                                 ? `All ${run.total} done – trying the ones that failed once more…`
                                 : `Importing ${run.position} of ${run.total} candidates${run.etaSeconds != null ? ` – ${timeLeftText(run.etaSeconds)}` : "…"}`}
@@ -82,6 +84,9 @@ function RunPanel({ run, onShowResult, onStop, stopping, onCarryOn, onRetryFaile
                 </div>
                 <p className="mt-2 text-xs text-sky-800">
                     Started by {run.startedBy || "staff"} at {timeText(run.startedAt)}.
+                    {run.othersActive > 0
+                        ? ` ${run.othersActive === 1 ? "Another import is" : `${run.othersActive} other imports are`} running at the same time; they take turns, so each goes a little slower.`
+                        : ""}
                 </p>
             </div>
         );
