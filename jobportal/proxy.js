@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getAllowedRoles, getRoleFromUser, isPublicPath } from "./lib/pageAccess.js";
+import { getAllowedRoles, getRoleFromUser, homeForRole, isPublicPath } from "./lib/pageAccess.js";
 
 // These names exactly match the auth API through lib/auth.js.
 const JWT_COOKIE_NAME = process.env.JWT_COOKIE_NAME || "jp_token";
@@ -65,6 +65,11 @@ export function proxy(request) {
     }
 
     if (!allowedRoles.includes(role)) {
+        // Logged in, but this page is for another role (e.g. a client opening a
+        // staff link): go to the user's own home page instead of the 401 page.
+        const home = homeForRole(role);
+        if (home) return redirectNoStore(new URL(home, request.url));
+
         const unauthorizedUrl = new URL("/401/", request.url);
         unauthorizedUrl.searchParams.set("from", pathname);
         return redirectNoStore(unauthorizedUrl);

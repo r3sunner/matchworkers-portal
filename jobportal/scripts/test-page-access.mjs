@@ -3,7 +3,12 @@
 // Run: node --test scripts/test-page-access.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getAllowedRoles, getRoleFromUser, safeNextPath } from "../lib/pageAccess.js";
+import { getAllowedRoles, getRoleFromUser, homeForRole, safeNextPath } from "../lib/pageAccess.js";
+import { register } from "node:module";
+import { NextRequest } from "next/server.js";
+
+register("./fixtures/next-server-hook.mjs", import.meta.url);
+const { proxy } = await import("../proxy.js");
 
 const HOME = { staff: "/staff/", clients: "/client/", candidates: "/candidate/" };
 
@@ -71,4 +76,46 @@ test("page rules unchanged for proxy.js", () => {
     assert.deepEqual(getAllowedRoles("/candidate"), ["candidates"]);
     assert.deepEqual(getAllowedRoles("/candidate/abc"), ["candidates", "staff", "clients"]);
     assert.equal(getAllowedRoles("/filemanager/x.pdf"), null);
+});
+
+test("each role's home page is one that role may open", () => {
+    assert.equal(homeForRole("staff"), "/staff/");
+    assert.equal(homeForRole("clients"), "/client/");
+    assert.equal(homeForRole("client"), "/client/");
+    assert.equal(homeForRole("candidates"), "/candidate/");
+    assert.equal(homeForRole("authenticated"), null);
+    assert.equal(homeForRole(""), null);
+});
+
+// Page guard (proxy.js) with a logged-in user of each role.
+function open(path, user) {
+    const headers = user
+        ? { cookie: `jp_token=t; jp_user=${encodeURIComponent(JSON.stringify(user))}` }
+        : {};
+    const res = proxy(new NextRequest(new URL(path, "http://portal.test"), { headers }));
+    const location = res.headers.get("location");
+    return location ? new URL(location).pathname + new URL(location).search : "next";
+}
+const client = { type: "clients" };
+const candidate = { type: "candidates" };
+const staff = { type: "staff" };
+
+test("already logged in: a page for another role sends the user to their own home page, not 401", () => {
+    assert.equal(open("/staff/candidates/", client), "/client/");
+    assert.equal(open("/staff/recruitly-import/", client), "/client/");
+    assert.equal(open("/jobs/job-list/", client), "/client/");
+    assert.equal(open("/staff/candidates/", candidate), "/candidate/");
+    assert.equal(open("/client/jobs/", candidate), "/candidate/");
+    assert.equal(open("/candidate/", staff), "/staff/");
+});
+
+test("already logged in: pages the role may open are shown as before", () => {
+    assert.equal(open("/staff/candidates/", staff), "next");
+    assert.equal(open("/client/jobs/", client), "next");
+    assert.equal(open("/candidate/", candidate), "next");
+});
+
+test("logged out: still sent to the login page with the link kept; unknown role still 401", () => {
+    assert.equal(open("/staff/candidates/?q=1", null), "/login/?next=%2Fstaff%2Fcandidates%2F%3Fq%3D1");
+    assert.equal(open("/staff/candidates/", { type: "authenticated" }), "/401/?from=%2Fstaff%2Fcandidates%2F");
 });

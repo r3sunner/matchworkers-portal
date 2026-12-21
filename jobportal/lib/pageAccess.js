@@ -78,6 +78,18 @@ function pathMatchesRule(pathname, rule) {
     return path === rulePath || path.startsWith(`${rulePath}/`);
 }
 
+// Each role's own home page.
+const ROLE_HOME = { staff: "/staff/", clients: "/client/", candidates: "/candidate/" };
+
+// Where to send a logged-in user who opens a page their role may not open
+// (e.g. a client following a link to a staff page): their own home page, or
+// null if there is none (then the 401 page).
+export function homeForRole(role) {
+    const home = ROLE_HOME[normalizeRole(role)];
+    if (!home) return null;
+    return (getAllowedRoles(home) || []).includes(normalizeRole(role)) ? home : null;
+}
+
 export function getAllowedRoles(pathname) {
     return PAGE_ACCESS.find((rule) => pathMatchesRule(pathname, rule))?.roles || null;
 }
