@@ -2,11 +2,12 @@
 // Run: node --test scripts/test-recruitly-files.mjs
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 process.env.RECRUITLY_API_KEY = "FAKE";
 process.env.RECRUITLY_MAX_PER_MINUTE = "100000";
-process.env.STRAPI_BASE_URL = "http://strapi.test/api";
 process.env.RECRUITLY_MAX_TOTAL_PER_MINUTE = "100000";
+process.env.STRAPI_BASE_URL = "http://strapi.test/api";
 process.env.STRAPI_TOKEN = "FAKE-TOKEN";
 for (const level of ["log", "error", "warn"]) console[level] = () => {};
 
@@ -19,6 +20,10 @@ let portalCandidate = {};
 let calls = [];
 let failDownload = new Set();
 let nextUploadId = 100;
+let downloadBody = {}; // Recruitly file id -> bytes (default [1, 2, 3])
+let uploads = [];
+// Self-made test PDF (a colour gradient saved as PDF), no real photo.
+const TEST_PDF = readFileSync(new URL("./fixtures/test-photo.pdf", import.meta.url));
 
 globalThis.fetch = async (url, options = {}) => {
     const u = new URL(String(url));
@@ -29,12 +34,14 @@ globalThis.fetch = async (url, options = {}) => {
     if (u.host === "api.recruitly.io") {
         if (/\/api\/nova\/files\/record\//.test(u.pathname)) return json({ data: recruitlyFiles });
         const m = u.pathname.match(/\/api\/nova\/files\/([^/]+)\/download$/);
-        if (m) return failDownload.has(m[1]) ? new Response("", { status: 500 }) : new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+        if (m) return failDownload.has(m[1]) ? new Response("", { status: 500 }) : new Response(downloadBody[m[1]] || new Uint8Array([1, 2, 3]), { status: 200 });
     }
     if (u.host === "strapi.test") {
         if (method === "GET" && /\/api\/candidates\//.test(u.pathname)) return json({ data: portalCandidate });
         if (method === "POST" && u.pathname === "/api/upload") {
             const info = JSON.parse(options.body.get("fileInfo"));
+            const blob = options.body.get("files");
+            uploads.push({ name: info.name, type: blob?.type, bytes: Buffer.from(await blob.arrayBuffer()) });
             return json([{ id: nextUploadId++, name: info.name, caption: info.caption }]);
         }
         if (method === "PUT" && /\/api\/candidates\//.test(u.pathname)) return json({ data: {} });
@@ -55,6 +62,8 @@ beforeEach(() => {
     calls = [];
     failDownload = new Set();
     nextUploadId = 100;
+    downloadBody = {};
+    uploads = [];
 });
 
 test("new candidate: newest FCP and photo are downloaded, uploaded and attached", async () => {
@@ -213,4 +222,52 @@ test("a 4xx error is not retried, and the queue keeps working after a failure", 
     assert.equal(calls, 1);
     const ok = await saveFileLinks("d4", { CV: 1 }, { request: async () => ({ data: "next" }) });
     assert.deepEqual(ok, { data: "next" });
+});
+
+test("photo saved in Recruitly as a PDF: first page stored as a JPEG picture", async () => {
+    recruitlyFiles = [file("f1", FCP, "cv.pdf", "01/01/2026 10:00:00"), file("p1", PHOTO, "dsc_0030.pdf", "01/01/2026 10:00:00")];
+    downloadBody = { p1: TEST_PDF };
+    const r = await run();
+    assert.deepEqual([r.cv, r.photo], ["added", "added"]);
+    const photo = uploads.find((u) => u.name === "dsc_0030.jpg");
+    assert.ok(photo, `uploaded names: ${uploads.map((u) => u.name)}`);
+    assert.equal(photo.type, "image/jpeg");
+    assert.equal(photo.bytes.subarray(0, 3).toString("hex"), "ffd8ff", "real JPEG bytes");
+    // The CV (also a PDF) is stored as it is.
+    assert.ok(uploads.some((u) => u.name === "cv.pdf" && u.type === "application/pdf"));
+    assert.ok(r.notes.some((n) => /PDF; its first page was saved/.test(n)));
+});
+
+test("photo PDF that can't be read: not stored, existing photo kept, not counted as failed", async () => {
+    recruitlyFiles = [file("p1", PHOTO, "broken.pdf", "01/01/2026 10:00:00")];
+    downloadBody = { p1: new TextEncoder().encode("%PDF-1.4 this is not a real pdf") };
+    portalCandidate = { documentId: "doc1", CV: null, profileImage: { id: 6, caption: "staff upload", mime: "image/png", ext: ".png" } };
+    const r = await run();
+    assert.equal(r.photo, "unreadable");
+    assert.equal(count(/POST strapi.test\/api\/upload|PUT|DELETE/), 0);
+    assert.ok(r.notes.some((n) => /could not be turned into a picture/.test(n)));
+});
+
+test("photo that is neither a picture nor a PDF: not stored", async () => {
+    recruitlyFiles = [file("p1", PHOTO, "photo.docx", "01/01/2026 10:00:00")];
+    const r = await run();
+    assert.equal(r.photo, "unreadable");
+    assert.equal(count(/POST strapi.test\/api\/upload/), 0);
+    assert.ok(r.notes.some((n) => /not a picture/.test(n)));
+});
+
+test("a photo an earlier import stored as a PDF is turned into a picture on the next import", async () => {
+    recruitlyFiles = [file("p1", PHOTO, "scan.pdf", "01/01/2026 10:00:00")];
+    downloadBody = { p1: TEST_PDF };
+    portalCandidate = { documentId: "doc1", CV: null, profileImage: { id: 6, caption: tagFor("p1"), name: "scan.pdf", mime: "application/pdf", ext: ".pdf" } };
+    const r = await run();
+    assert.equal(r.photo, "updated");
+    assert.equal(uploads[0].name, "scan.jpg");
+    assert.ok(calls.includes("DELETE strapi.test/api/upload/files/6"), "old PDF copy removed (the import had added it)");
+    // Next import: the stored picture now carries the same tag and is a JPEG → unchanged.
+    portalCandidate = { documentId: "doc1", CV: null, profileImage: { id: 100, caption: tagFor("p1"), name: "scan.jpg", mime: "image/jpeg", ext: ".jpg" } };
+    calls = [];
+    const again = await run();
+    assert.equal(again.photo, "unchanged");
+    assert.equal(count(/download|upload/), 0);
 });

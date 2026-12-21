@@ -12,6 +12,10 @@ const nextConfig = {
   reactStrictMode: true,
   trailingSlash: true,
 
+  // PDF photo import (lib/server/pdfPhoto.js): load these from node_modules at
+  // run time instead of bundling them (native canvas binary, PDF reader worker).
+  serverExternalPackages: ["pdfjs-dist", "@napi-rs/canvas"],
+
   images: {
     unoptimized: !isProduction,
 

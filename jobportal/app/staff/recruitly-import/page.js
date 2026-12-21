@@ -384,6 +384,7 @@ const FILE_STATUS = {
     unchanged: "unchanged",
     missing: "none in Recruitly",
     failed: "could not be copied",
+    unreadable: "not a picture (placeholder shown)",
 };
 
 const OUTCOME = {

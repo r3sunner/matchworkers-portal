@@ -9,8 +9,12 @@
 //   staff uploaded themselves are never deleted.
 // - No photo in Recruitly: nothing is attached and the portal shows its neutral
 //   placeholder (R3). No Full Candidate Profile: the candidate is still imported.
+// - Photo saved in Recruitly as a PDF: page 1 is stored as a JPEG (browsers
+//   can't show a PDF as a picture). A photo that is neither a picture nor a
+//   readable PDF is not stored ("unreadable"; the placeholder shows).
 import { downloadFile, latestFiles, listCandidateFiles } from "./recruitly.js";
 import { strapiDeleteFile, strapiRequest, strapiUploadFile } from "./portalStrapi.js";
+import { isPdf, jpegName, pdfFirstPageToJpeg } from "./pdfPhoto.js";
 
 export const RECRUITLY_FILE_TAG = "recruitly-file:";
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -32,6 +36,30 @@ export function contentTypeFor(file) {
         .toLowerCase();
     const listed = String(file?.contentType || "").split(";")[0].trim();
     return CONTENT_TYPES[ext] || (listed && listed !== "application/octet-stream" ? listed : "application/octet-stream");
+}
+
+// Pictures every browser can show.
+const SHOWABLE_IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+function storedIsPdf(file) {
+    return String(file?.mime || "").toLowerCase() === "application/pdf" || /\.pdf$/i.test(String(file?.ext || file?.name || ""));
+}
+
+// What to store for a Recruitly photo: { buffer, filename, contentType, note }
+// or { unreadable: note }.
+export async function photoToStore(recruitlyFile, buffer, { convert = pdfFirstPageToJpeg } = {}) {
+    const filename = recruitlyFile.name || `Photo.${recruitlyFile.extension || "jpg"}`;
+    const contentType = contentTypeFor(recruitlyFile);
+    if (SHOWABLE_IMAGES.has(contentType) && !isPdf(null, buffer)) return { buffer, filename, contentType, note: "" };
+    if (isPdf(recruitlyFile, buffer)) {
+        try {
+            const jpeg = await convert(buffer);
+            return { buffer: jpeg, filename: jpegName(filename), contentType: "image/jpeg", note: "Photo in Recruitly is a PDF; its first page was saved as the picture" };
+        } catch (error) {
+            return { unreadable: `Photo in Recruitly is a PDF that could not be turned into a picture (${error?.message || "error"}); the portal shows the placeholder` };
+        }
+    }
+    return { unreadable: `Photo in Recruitly is not a picture (${contentType}); the portal shows the placeholder` };
 }
 
 export function tagFor(recruitlyFileId) {
@@ -78,7 +106,8 @@ const KINDS = [
 ];
 
 // Returns { cv, photo, notes } where cv / photo is
-// "added" | "updated" | "unchanged" | "missing" | "failed".
+// "added" | "updated" | "unchanged" | "missing" | "failed" | "unreadable" (photo only:
+// not a picture and not a readable PDF; not stored, not tried again).
 // `files` (optional): the candidate's allowed Recruitly files, already listed
 // by the caller (saves a call); otherwise they are listed here.
 export async function syncCandidateFiles({ recruitlyCandidateId, portalDocumentId, counter, files }) {
@@ -90,7 +119,10 @@ export async function syncCandidateFiles({ recruitlyCandidateId, portalDocumentI
             query: {
                 status: "published",
                 fields: ["documentId"],
-                populate: { CV: { fields: ["id", "caption", "name"] }, profileImage: { fields: ["id", "caption", "name"] } },
+                populate: {
+                    CV: { fields: ["id", "caption", "name"] },
+                    profileImage: { fields: ["id", "caption", "name", "mime", "ext"] },
+                },
             },
         }).then((json) => json?.data),
     ]);
@@ -113,7 +145,9 @@ export async function syncCandidateFiles({ recruitlyCandidateId, portalDocumentI
                 return; // never remove what the portal already has
             }
 
-            if (existing?.caption === tagFor(recruitlyFile.id)) {
+            // Unchanged in Recruitly – except a photo stored as a PDF by an earlier
+            // import, which is turned into a picture now.
+            if (existing?.caption === tagFor(recruitlyFile.id) && !(kind.field === "profileImage" && storedIsPdf(existing))) {
                 result[outKey] = "unchanged";
                 return;
             }
@@ -123,13 +157,29 @@ export async function syncCandidateFiles({ recruitlyCandidateId, portalDocumentI
                     throw new Error(`file is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`);
                 }
                 const { buffer } = await downloadFile(recruitlyFile, { counter });
-                const uploaded = await strapiUploadFile({
+                let store = {
                     buffer,
                     filename: recruitlyFile.name || `${kind.label}.${recruitlyFile.extension || "bin"}`,
                     contentType: contentTypeFor(recruitlyFile),
+                    note: "",
+                };
+                if (kind.field === "profileImage") {
+                    const photo = await photoToStore(recruitlyFile, buffer);
+                    if (photo.unreadable) {
+                        result[outKey] = "unreadable";
+                        notes[kind.field].push(photo.unreadable);
+                        return; // never remove what the portal already has
+                    }
+                    store = photo;
+                }
+                const uploaded = await strapiUploadFile({
+                    buffer: store.buffer,
+                    filename: store.filename,
+                    contentType: store.contentType,
                     caption: tagFor(recruitlyFile.id),
                     alternativeText: kind.label,
                 });
+                if (store.note) notes[kind.field].push(store.note);
                 update[kind.field] = uploaded.id;
                 result[outKey] = existing ? "updated" : "added";
                 if (existing?.id && String(existing.caption || "").startsWith(RECRUITLY_FILE_TAG)) toDelete.push(existing.id);
