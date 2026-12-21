@@ -1,5 +1,10 @@
 export const runtime = "nodejs";
 import qs from "qs";
+import { verifyLoginSession } from "@/lib/server/requireStaffSession";
+
+// Who may read a candidate record (server-checked login, not the jp_user cookie):
+// staff any candidate; a candidate only their own record; nobody else.
+const READ_ROLES = ["staff", "candidates"];
 
 /* ----------------------------- helpers ---------------------------- */
 
@@ -106,6 +111,15 @@ export async function GET(req, { params }) {
         );
     }
 
+    const session = await verifyLoginSession();
+    if (!session.ok) {
+        return Response.json({ ok: false, error: session.error }, { status: session.status });
+    }
+    if (!READ_ROLES.includes(session.role)) {
+        return Response.json({ ok: false, error: "Forbidden" }, { status: 403 });
+    }
+    const isStaff = session.role === "staff";
+
     const BEARER = RAW_TOKEN.toLowerCase().startsWith("bearer ")
         ? RAW_TOKEN
         : `Bearer ${RAW_TOKEN}`;
@@ -207,7 +221,10 @@ export async function GET(req, { params }) {
 
         const candidate = unwrapCandidate(parsed);
 
+        // A candidate gets the same 403 for "not yours" and "not found", so the
+        // answer does not tell them whether another record exists.
         if (!candidate) {
+            if (!isStaff) return Response.json({ ok: false, error: "Forbidden" }, { status: 403 });
             return Response.json(
                 { ok: false, error: "Candidate not found", parsed },
                 { status: 404 }
@@ -215,6 +232,10 @@ export async function GET(req, { params }) {
         }
 
         const user = getUserFromRelation(candidate);
+
+        if (!isStaff && (user.id == null || String(user.id) !== String(session.user?.id))) {
+            return Response.json({ ok: false, error: "Forbidden" }, { status: 403 });
+        }
         const agent = getAgentFromRelation(candidate);
 
         const existingMedia = {
@@ -288,6 +309,9 @@ export async function GET(req, { params }) {
             { status: 200 }
         );
     } catch (err) {
+        if (!isStaff && err?.status === 404) {
+            return Response.json({ ok: false, error: "Forbidden" }, { status: 403 });
+        }
         return Response.json(
             { ok: false, error: err?.message || "Server error", details: err?.details || null },
             { status: err?.status || 500 }
